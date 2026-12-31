@@ -6,10 +6,12 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
+from cryptography.fernet import Fernet
 
 from app.database import Base, get_db
 from app.main import app
-from app.models import Customer, FollowUpTask, Interaction, Membership, Organization, User
+from app.models import Customer, FollowUpTask, Interaction, Membership, Organization, User, WeComCallbackEvent, WeComContactLink
+import app.routers.wecom as wecom_module
 from app.security import create_access_token, hash_password
 
 
@@ -171,3 +173,56 @@ def test_manager_workbench_includes_team_activity(crm):
     assert data["open_task_count"] == 1
     assert len(data["upcoming_tasks"]) == 1
     assert len(data["recent_interactions"]) == 1
+
+
+def test_manager_can_link_wecom_event_to_customer(crm, monkeypatch):
+    client, ids = crm
+    encryption_key = Fernet.generate_key().decode()
+    monkeypatch.setattr(wecom_module.settings, "wecom_token", "callback-token")
+    monkeypatch.setattr(wecom_module.settings, "wecom_encoding_aes_key", "A" * 43)
+    monkeypatch.setattr(wecom_module.settings, "wecom_corp_id", "wx-corp")
+    monkeypatch.setattr(wecom_module.settings, "wecom_organization_slug", "test-org")
+    monkeypatch.setattr(wecom_module.settings, "wecom_event_encryption_key", encryption_key)
+
+    session_generator = app.dependency_overrides[get_db]()
+    db = next(session_generator)
+    event = WeComCallbackEvent(
+        organization_id=ids["org"],
+        event_hash="a" * 64,
+        event_type="change_external_contact",
+        change_type="add_external_contact",
+        external_user_id_ciphertext=Fernet(encryption_key.encode()).encrypt(b"external-user-1").decode(),
+        received_at=datetime.now(timezone.utc),
+        processing_status="received",
+    )
+    db.add(event)
+    db.commit()
+    db.refresh(event)
+    event_id = event.id
+    session_generator.close()
+
+    headers = auth(ids["manager"], ids["org"])
+    response = client.post(
+        f"/api/v1/integrations/wecom/events/{event_id}/link-customer",
+        headers=headers,
+        json={"customer_id": str(ids["customer"])},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["linked"] is True
+
+    session_generator = app.dependency_overrides[get_db]()
+    db = next(session_generator)
+    link = db.query(WeComContactLink).filter_by(organization_id=ids["org"]).one()
+    assert link.customer_id == ids["customer"]
+    linked_event = db.get(WeComCallbackEvent, event_id)
+    assert linked_event.processing_status == "linked"
+    session_generator.close()
+
+
+def test_sales_cannot_read_wecom_event_inbox(crm):
+    client, ids = crm
+    response = client.get(
+        "/api/v1/integrations/wecom/events",
+        headers=auth(ids["sales"], ids["org"]),
+    )
+    assert response.status_code == 403
