@@ -36,10 +36,18 @@ def crm():
         Membership(organization_id=org.id, user_id=analyst.id, role="analyst"),
     ])
     customer = Customer(organization_id=org.id, owner_user_id=sales.id, name="测试客户")
-    db.add(customer)
+    foreign_org = Organization(name="Foreign Org", slug=f"foreign-{uuid4().hex[:8]}")
+    db.add(foreign_org)
+    db.flush()
+    foreign_user = User(email=f"foreign-{uuid4().hex[:8]}@example.test", display_name="Foreign",
+                        password_hash=hash_password("Strong-Password-123!"))
+    db.add(foreign_user)
+    db.flush()
+    foreign_customer = Customer(organization_id=foreign_org.id, owner_user_id=foreign_user.id, name="其他组织客户")
+    db.add_all([customer, foreign_customer])
     db.commit()
     ids = {"org": org.id, "sales": sales.id, "manager": manager.id,
-           "analyst": analyst.id, "customer": customer.id}
+           "analyst": analyst.id, "customer": customer.id, "foreign_customer": foreign_customer.id}
 
     def override_get_db():
         session = TestingSession()
@@ -114,9 +122,6 @@ def test_sales_cannot_assign_task_to_another_user(crm):
 
 def test_cross_organization_customer_is_hidden(crm):
     client, ids = crm
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    # A foreign identifier cannot be resolved through the authenticated tenant scope.
-    foreign_customer_id = uuid4()
-    response = client.get(f"/api/v1/customers/{foreign_customer_id}/interactions",
+    response = client.get(f"/api/v1/customers/{ids['foreign_customer']}/interactions",
                           headers=auth(ids["sales"], ids["org"]))
     assert response.status_code == 404
