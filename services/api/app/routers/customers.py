@@ -10,7 +10,7 @@ from app.dependencies import Principal, get_current_principal
 from app.models import Customer, Interaction, WeComContactProfile
 from app.intelligence.customer_intelligence import build_customer_intelligence
 from app.intelligence.conversation_analysis import analyze_conversation
-from app.schemas import CustomerCreate, CustomerResponse, CustomerUpdate, CustomerIntelligenceResponse
+from app.schemas import (CustomerCreate, CustomerResponse, CustomerUpdate, CustomerIntelligenceResponse, ConversationAnalysisRequest, ConversationAnalysisResponse)
 
 router = APIRouter(prefix="/customers", tags=["customers"])
 
