@@ -66,7 +66,8 @@ def crm():
     db.commit()
     ids = {"org": org.id, "sales": sales.id, "manager": manager.id,
            "analyst": analyst.id, "customer": customer.id, "manager_customer": manager_customer.id,
-           "foreign_customer": foreign_customer.id}
+           "foreign_customer": foreign_customer.id, "foreign_org": foreign_org.id,
+           "foreign_user": foreign_user.id}
 
     def override_get_db():
         session = TestingSession()
@@ -728,3 +729,32 @@ def test_task_overview_respects_sales_customer_and_tenant_scope(crm):
     titles = {item["title"] for item in manager_response.json()["overdue_tasks"]}
     assert "经理客户任务" in titles
     assert "其他组织任务" not in titles
+
+
+def test_task_overview_ranks_customers_with_explainable_operational_score(crm):
+    client, ids = crm
+    session_generator = app.dependency_overrides[get_db]()
+    db = next(session_generator)
+    customer = db.get(Customer, ids["customer"])
+    customer.stage = "test_drive"
+    customer.preferred_model = None
+    customer.budget_note = None
+    customer.purchase_timeline = None
+    customer.created_at = datetime.now(timezone.utc) - timedelta(days=6)
+    db.commit()
+    session_generator.close()
+
+    response = client.get(
+        "/api/v1/tasks/overview",
+        headers=auth(ids["sales"], ids["org"]),
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()
+    ranked = result["priority_customers"]
+    assert ranked[0]["customer_id"] == str(ids["customer"])
+    assert ranked[0]["priority"] == "high"
+    assert ranked[0]["priority_score"] >= 50
+    assert any("意向车型尚未确认" in reason for reason in ranked[0]["reasons"])
+    assert any("预算信息尚未记录" in reason for reason in ranked[0]["reasons"])
+    assert any("购车时间尚未确认" in reason for reason in ranked[0]["reasons"])
+    assert any("不是成交概率" in item for item in result["limitations"])
