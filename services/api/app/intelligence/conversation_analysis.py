@@ -23,12 +23,11 @@ OBJECTIONS: dict[str, tuple[str, ...]] = {
 
 
 def analyze_conversation(customer_id: str, channel: str, text: str) -> dict[str, Any]:
-    normalized = re.sub(r"\\s+", " ", text).strip()
-    # Sanitize the full input before excerpt slicing so identifiers cannot leak
-    # when a snippet boundary cuts through a sensitive value.
-    normalized = re.sub(r"(?<!\\d)1[3-9]\\d{9}(?!\\d)", "[手机号已脱敏]", normalized)
-    normalized = re.sub(r"(?i)\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b", "[邮箱已脱敏]", normalized)
-    normalized = re.sub(r"(?<!\\d)\\d{17}[0-9Xx](?!\\d)", "[证件号已脱敏]", normalized)
+    normalized = re.sub(r"\s+", " ", text).strip()
+    # Sanitize the complete input before matching or slicing evidence excerpts.
+    normalized = re.sub(r"(?<!\d)1[3-9]\d{9}(?!\d)", "[手机号已脱敏]", normalized)
+    normalized = re.sub(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", "[邮箱已脱敏]", normalized)
+    normalized = re.sub(r"(?<!\d)\d{17}[0-9Xx](?!\d)", "[证件号已脱敏]", normalized)
     evidence: list[dict[str, str]] = []
     objections: list[str] = []
     unknowns: list[str] = []
