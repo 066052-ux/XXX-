@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -7,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.audit import write_audit
 from app.database import get_db
 from app.dependencies import Principal, get_current_principal
-from app.models import Customer, Interaction, WeComContactProfile
+from app.models import Customer, FollowUpTask, Interaction, WeComContactProfile
 from app.intelligence.customer_intelligence import build_customer_intelligence
 from app.intelligence.conversation_analysis import analyze_conversation
 from app.schemas import (CustomerCreate, CustomerResponse, CustomerUpdate, CustomerIntelligenceResponse, ConversationAnalysisRequest, ConversationAnalysisResponse, CustomerStageTransitionRequest)
@@ -202,6 +203,45 @@ def transition_customer_stage(
             detail=f"Invalid customer stage transition: {previous_stage} -> {payload.stage}",
         )
     customer.stage = payload.stage
+
+    # Stage-driven follow-up is created in the same transaction as the stage change.
+    # The 24-hour SLA is a conservative default, not a dealer-specific commitment.
+    follow_up_titles = {
+        "contacted": "尊界销售自动跟进：首次需求确认",
+        "qualified": "尊界销售自动跟进：确认购车需求与预算",
+        "test_drive": "尊界销售自动跟进：试驾后回访",
+        "quoted": "尊界销售自动跟进：报价后跟进",
+        "negotiating": "尊界销售自动跟进：商务沟通跟进",
+    }
+    task_title = follow_up_titles.get(payload.stage)
+    if task_title:
+        existing_task = db.scalar(
+            select(FollowUpTask).where(
+                FollowUpTask.organization_id == principal.organization.id,
+                FollowUpTask.customer_id == customer.id,
+                FollowUpTask.assignee_user_id == customer.owner_user_id,
+                FollowUpTask.title == task_title,
+                FollowUpTask.status.in_({"open", "in_progress"}),
+            )
+        )
+        if existing_task is None:
+            priority = "high" if payload.stage in {"qualified", "test_drive", "quoted", "negotiating"} else "normal"
+            db.add(FollowUpTask(
+                organization_id=principal.organization.id,
+                customer_id=customer.id,
+                assignee_user_id=customer.owner_user_id,
+                created_by_user_id=principal.user.id,
+                title=task_title,
+                description=(
+                    f"客户阶段已从 {previous_stage} 变更为 {payload.stage}。"
+                    "请结合客户实际沟通记录完成跟进并更新任务。"
+                    "默认时限为 24 小时，可由团队按实际销售 SLA 调整。"
+                ),
+                due_at=datetime.now(timezone.utc) + timedelta(hours=24),
+                status="open",
+                priority=priority,
+            ))
+
     write_audit(
         db,
         organization_id=principal.organization.id,
