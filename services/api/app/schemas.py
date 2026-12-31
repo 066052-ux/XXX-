@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class LoginRequest(BaseModel):
@@ -34,6 +34,13 @@ class CustomerUpdate(BaseModel):
     purchase_timeline: str | None = Field(default=None, max_length=120)
     stage: str | None = Field(default=None, max_length=32)
     notes: str | None = None
+
+    @model_validator(mode="after")
+    def reject_null_required_fields(self):
+        for field in ("name", "stage"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
 
 
 class CustomerResponse(BaseModel):
