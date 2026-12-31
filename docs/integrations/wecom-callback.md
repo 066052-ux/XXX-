@@ -1,0 +1,64 @@
+# 企业微信回调接入（V1 基础层）
+
+## 当前能力
+
+服务端回调地址：
+
+- GET/POST `/api/v1/integrations/wecom/callback`
+
+实现内容：
+
+1. GET URL 验证：校验 `msg_signature`，使用 EncodingAESKey 解密 `echostr`，并校验 CorpID。
+2. POST 事件接收：校验签名、AES-CBC 解密、PKCS7 去填充、校验消息长度与 CorpID。
+3. XML 解析：提取事件类型、变更类型及企业成员/外部联系人标识。
+4. 多租户路由：当前基础版本通过 `WECOM_ORGANIZATION_SLUG` 将此回调入口绑定到一个组织。
+5. 幂等收件箱：使用解密后消息的 SHA-256 摘要去重，重复回调返回 success。
+6. 敏感标识加密：`ExternalUserID` 和 `UserID` 使用独立 Fernet 密钥加密后入库；不保存完整原始 XML 或聊天正文。
+
+## 环境变量
+
+需一次性配置以下全部变量，否则回调接口保持关闭并返回 HTTP 503：
+
+- `WECOM_TOKEN`：企业微信回调 Token。
+- `WECOM_ENCODING_AES_KEY`：企业微信后台提供的 43 位 EncodingAESKey。
+- `WECOM_CORP_ID`：企业微信 CorpID。
+- `WECOM_ORGANIZATION_SLUG`：本回调绑定的已初始化组织 slug。
+- `WECOM_EVENT_ENCRYPTION_KEY`：独立 Fernet 密钥，用于加密回调中的用户标识。
+
+生成 Fernet 密钥：
+
+```bash
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+生产环境应通过 Secret Manager 注入这些值，不要提交到 Git，不要复用 JWT 密钥。轮换加密密钥前，必须先设计历史密文重加密流程。
+
+## 数据表
+
+迁移：`0004_wecom_callback_events`
+
+`wecom_callback_events` 保存：
+
+- 组织 ID、事件摘要、事件类型、变更类型
+- 加密后的外部联系人/企业成员 ID
+- 接收时间、处理状态、处理完成时间
+
+当前状态统一为 `received`。本阶段只完成安全接收和持久化，尚未将外部联系人自动绑定 CRM 客户，也不会自动生成互动记录或发送消息。
+
+## 上线前要求
+
+- 在企业微信管理后台配置可信回调域名、Token、EncodingAESKey，并开通相应客户联系权限。
+- 通过 HTTPS 暴露回调地址。
+- 仅在企业已开通相应权限并完成员工/客户告知与授权的前提下启用。
+- 为回调收件箱增加监控、失败重试、死信处理和保留期限。
+- 当前配置为单组织回调绑定；多组织 SaaS 需要按可信回调身份/独立应用凭据隔离配置，不能仅凭请求体中的 OrgID 路由。
+- 真实企业微信联调、客户匹配、会话内容存档和消息发送尚未实现。
+
+## 测试
+
+```bash
+cd services/api
+python -m pip install -e ".[test]"
+python -m pytest
+alembic heads
+```
