@@ -165,3 +165,25 @@ class WeComContactLink(Base):
     linked_by_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class WeComContactProfile(Base):
+    __tablename__ = "wecom_contact_profiles"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "external_user_id_hash", name="uq_wecom_profile_org_external_hash"),
+        Index("ix_wecom_profiles_org_synced", "organization_id", "synced_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=new_id)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False)
+    external_user_id_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    customer_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("customers.id", ondelete="CASCADE"), nullable=False)
+    display_name: Mapped[str | None] = mapped_column(String(160))
+    position: Mapped[str | None] = mapped_column(String(160))
+    company_name: Mapped[str | None] = mapped_column(String(160))
+    company_full_name: Mapped[str | None] = mapped_column(String(240))
+    contact_type: Mapped[int | None] = mapped_column()
+    add_way: Mapped[int | None] = mapped_column()
+    state: Mapped[str | None] = mapped_column(String(160))
+    follow_users: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
+    synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
