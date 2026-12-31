@@ -11,7 +11,7 @@ from cryptography.fernet import Fernet
 
 from app.database import Base, get_db
 from app.main import app
-from app.models import Customer, FollowUpTask, Interaction, Membership, Organization, User, WeComCallbackEvent, WeComContactLink
+from app.models import Customer, FollowUpTask, Interaction, Membership, Organization, User, WeComCallbackEvent, WeComContactLink, WeComContactProfile
 import app.routers.wecom as wecom_module
 from app.security import create_access_token, hash_password
 
@@ -292,3 +292,82 @@ def test_linked_wecom_event_creates_timeline_and_followup_task(crm, monkeypatch)
         json={"due_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()},
     )
     assert repeated.status_code == 409
+
+
+def test_sales_can_sync_linked_wecom_contact_profile(crm, monkeypatch):
+    client, ids = crm
+    encryption_key = Fernet.generate_key().decode()
+    monkeypatch.setattr(wecom_module.settings, "wecom_token", "callback-token")
+    monkeypatch.setattr(wecom_module.settings, "wecom_encoding_aes_key", "A" * 43)
+    monkeypatch.setattr(wecom_module.settings, "wecom_corp_id", "wx-corp")
+    monkeypatch.setattr(wecom_module.settings, "wecom_organization_slug", "test-org")
+    monkeypatch.setattr(wecom_module.settings, "wecom_event_encryption_key", encryption_key)
+    monkeypatch.setattr(wecom_module.settings, "wecom_contact_secret", "contact-secret")
+    monkeypatch.setattr(
+        wecom_module.WeComContactClient,
+        "get_external_contact",
+        lambda self, external_user_id: {
+            "external_contact": {
+                "external_userid": external_user_id,
+                "name": "客户展示名",
+                "position": "采购负责人",
+                "corp_name": "示例企业",
+                "corp_full_name": "示例企业有限公司",
+                "type": 2,
+                "gender": 1,
+                "unionid": "must-not-be-stored",
+            },
+            "follow_user": [{
+                "userid": "sales-01",
+                "remark": "李总",
+                "description": "关注 S800 试驾",
+                "createtime": 1700000000,
+                "add_way": 1,
+                "state": "showroom-qrcode",
+                "remark_mobiles": ["13800000000"],
+                "tags": [{"group_name": "车型", "tag_name": "S800", "tag_id": "tag-1", "type": 1}],
+            }],
+        },
+    )
+    session_generator = app.dependency_overrides[get_db]()
+    db = next(session_generator)
+    external_id = "external-user-profile"
+    encrypted_id = Fernet(encryption_key.encode()).encrypt(external_id.encode()).decode()
+    event = WeComCallbackEvent(
+        organization_id=ids["org"], event_hash="c" * 64,
+        event_type="change_external_contact", change_type="add_external_contact",
+        external_user_id_ciphertext=encrypted_id,
+        received_at=datetime.now(timezone.utc), processing_status="linked",
+    )
+    db.add(event)
+    db.flush()
+    db.add(WeComContactLink(
+        organization_id=ids["org"],
+        external_user_id_hash=__import__("hashlib").sha256(external_id.encode()).hexdigest(),
+        external_user_id_ciphertext=encrypted_id,
+        customer_id=ids["customer"],
+        linked_by_user_id=ids["manager"],
+    ))
+    db.commit()
+    event_id = event.id
+    session_generator.close()
+
+    response = client.post(
+        f"/api/v1/integrations/wecom/events/{event_id}/sync-profile",
+        headers=auth(ids["sales"], ids["org"]),
+    )
+    assert response.status_code == 200, response.text
+    profile = response.json()
+    assert profile["display_name"] == "客户展示名"
+    assert profile["company_name"] == "示例企业"
+    assert profile["follow_users"][0]["tags"][0]["tag_name"] == "S800"
+    assert "13800000000" not in response.text
+    assert "must-not-be-stored" not in response.text
+
+    session_generator = app.dependency_overrides[get_db]()
+    db = next(session_generator)
+    stored = db.query(WeComContactProfile).filter_by(organization_id=ids["org"]).one()
+    assert stored.customer_id == ids["customer"]
+    assert stored.display_name == "客户展示名"
+    assert "remark_mobiles" not in str(stored.follow_users)
+    session_generator.close()
