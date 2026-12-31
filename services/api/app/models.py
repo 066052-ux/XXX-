@@ -187,3 +187,35 @@ class WeComContactProfile(Base):
     state: Mapped[str | None] = mapped_column(String(160))
     follow_users: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
     synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class ProductKnowledgeEntry(Base):
+    __tablename__ = "product_knowledge_entries"
+    __table_args__ = (
+        Index("ix_product_knowledge_org_model_status", "organization_id", "model_name", "verification_status"),
+        Index("ix_product_knowledge_org_category", "organization_id", "category"),
+        UniqueConstraint(
+            "organization_id", "model_name", "version_name", "fact_key", "source_url",
+            name="uq_product_knowledge_org_fact_source",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=new_id)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+    brand: Mapped[str] = mapped_column(String(80), default="尊界", nullable=False)
+    model_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    version_name: Mapped[str | None] = mapped_column(String(160))
+    category: Mapped[str] = mapped_column(String(64), nullable=False)
+    fact_key: Mapped[str] = mapped_column(String(120), nullable=False)
+    fact_value: Mapped[str] = mapped_column(Text, nullable=False)
+    source_url: Mapped[str] = mapped_column(String(1000), nullable=False)
+    source_title: Mapped[str] = mapped_column(String(240), nullable=False)
+    source_type: Mapped[str] = mapped_column(String(24), default="official", nullable=False)
+    verification_status: Mapped[str] = mapped_column(String(24), default="pending", nullable=False)
+    verified_by_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    notes: Mapped[str | None] = mapped_column(Text)
+    created_by_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
