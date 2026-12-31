@@ -103,3 +103,18 @@ alembic heads
 - 同一事件只能转换一次；重复请求返回 HTTP 409。
 
 该流程不会把“新增外部联系人”错误解释为客户购买意向，也不会伪造聊天摘要。互动记录明确说明这只是平台事件，未获取聊天正文。下一步需通过获批的企业微信客户详情 API 或合规会话内容存档流程，才能提供更丰富的客户资料与沟通分析。
+
+
+## 回调格式兼容说明
+
+客户联系事件存在两类 XML 结构：
+
+- 企业自建应用/系统应用常见结构：`ToUserName`、`Event`、`ChangeType`。
+- 第三方应用指令回调结构：`AuthCorpId`、`InfoType`、`ChangeType`。
+
+接收端兼容上述两种企业身份字段，并优先从 `Event` / `InfoType` 解析事件类型。配置的 CorpID 必须与回调中的 `ToUserName` 或 `AuthCorpId` 一致。
+
+参考文档：
+- 企业微信客户联系事件概述及回调配置：url企业微信客户联系事件概述https://qiyeweixin.apifox.cn/doc-417789
+- 企业微信客户联系事件格式：url企业微信客户联系事件格式https://qiyeweixin.apifox.cn/doc-417790
+- 企业微信获取客户详情 API：url获取客户详情 APIhttps://s.apifox.cn/apidoc/docs-site/406014/api-10061621
