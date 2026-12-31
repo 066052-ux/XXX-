@@ -118,3 +118,41 @@ alembic heads
 - 企业微信客户联系事件概述及回调配置：url企业微信客户联系事件概述https://qiyeweixin.apifox.cn/doc-417789
 - 企业微信客户联系事件格式：url企业微信客户联系事件格式https://qiyeweixin.apifox.cn/doc-417790
 - 企业微信获取客户详情 API：url获取客户详情 APIhttps://s.apifox.cn/apidoc/docs-site/406014/api-10061621
+
+
+## 企业微信客户资料同步（V0.6）
+
+### 前置配置
+
+在原有回调配置基础上，额外配置独立的客户联系应用 Secret：
+
+- `WECOM_CONTACT_SECRET`
+
+该 Secret 必须来自已获客户基础信息权限的企业微信系统应用“客户联系”或获准调用的自建应用。它不是回调 Token，也不是 EncodingAESKey。
+
+### API
+
+`POST /api/v1/integrations/wecom/events/{event_id}/sync-profile`
+
+仅允许：
+- 管理角色同步组织内已绑定客户；
+- Sales 同步自己负责的 CRM 客户；
+- Analyst 不允许执行同步。
+
+服务端先通过 `/cgi-bin/gettoken` 获取并缓存 Access Token，再调用 `/cgi-bin/externalcontact/get` 获取客户详情。每次核对返回的 `external_userid` 与请求目标一致。
+
+### 数据最小化
+
+当前仅保存：
+- 对外展示名称、职位、企业名称；
+- 联系人类型、添加来源、渠道 state；
+- 可见跟进成员的 userid、备注、描述、添加时间和标签。
+
+不保存头像、性别、unionid、备注手机号、完整客户原始响应或聊天正文。客户详情 API 的 follow_user 受应用可见范围限制；客户跟进人超过 500 人时，官方接口支持 cursor 分页，当前版本尚未实现该分页。
+
+### 重要限制
+
+- 当前使用单组织环境配置，尚未实现 SaaS 多租户凭据隔离。
+- Access Token 缓存在当前 API 进程内；多副本部署需改为共享缓存或集中 Token 服务。
+- 真实企业微信凭据联调尚未执行。
+- 客户资料同步只写入独立微信资料表，不覆盖 CRM 客户姓名、手机号、预算、车型偏好或购买时间。
