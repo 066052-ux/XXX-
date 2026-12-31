@@ -445,3 +445,26 @@ def test_conversation_analysis_obeys_customer_scope_and_does_not_persist(crm):
     )
     assert timeline.status_code == 200
     assert timeline.json() == []
+
+
+def test_conversation_analysis_redacts_personal_identifiers_from_evidence(crm):
+    client, ids = crm
+    headers = auth(ids["sales"], ids["org"])
+    response = client.post(
+        f"/api/v1/customers/{ids['customer']}/conversation-analysis",
+        headers=headers,
+        json={
+            "conversation_text": (
+                "客户13800138000表示价格有点贵，"
+                "邮箱 buyer@example.com，证件号 11010519491231002X。"
+            )
+        },
+    )
+    assert response.status_code == 200, response.text
+    serialized = response.text
+    assert "13800138000" not in serialized
+    assert "buyer@example.com" not in serialized
+    assert "11010519491231002X" not in serialized
+    assert "[手机号已脱敏]" in serialized
+    assert "[邮箱已脱敏]" in serialized
+    assert "[证件号已脱敏]" in serialized
