@@ -105,5 +105,13 @@ async def receive_callback(
     try:
         db.commit()
     except IntegrityError:
-        db.rollback()  # A retry of the same provider callback is idempotently acknowledged.
+        db.rollback()
+        duplicate = db.scalar(
+            select(WeComCallbackEvent.id).where(
+                WeComCallbackEvent.organization_id == organization.id,
+                WeComCallbackEvent.event_hash == event_hash,
+            )
+        )
+        if duplicate is None:
+            raise HTTPException(status_code=500, detail="Unable to persist WeCom callback event")
     return Response(content="success", media_type="text/plain")
