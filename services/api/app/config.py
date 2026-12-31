@@ -6,6 +6,9 @@ class Settings(BaseSettings):
     environment: str = "development"
     database_url: str = "sqlite:///./zunjie_dev.db"
     api_prefix: str = "/api/v1"
+    jwt_secret_key: str = "INSECURE-LOCAL-ONLY-CHANGE-ME"
+    jwt_issuer: str = "zunjie-sales-api"
+    access_token_minutes: int = 30
 
     model_config = SettingsConfigDict(
         env_file=".env",
