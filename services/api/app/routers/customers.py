@@ -7,8 +7,9 @@ from sqlalchemy.orm import Session
 from app.audit import write_audit
 from app.database import get_db
 from app.dependencies import Principal, get_current_principal
-from app.models import Customer
-from app.schemas import CustomerCreate, CustomerResponse, CustomerUpdate
+from app.models import Customer, Interaction, WeComContactProfile
+from app.intelligence.customer_intelligence import build_customer_intelligence
+from app.schemas import CustomerCreate, CustomerResponse, CustomerUpdate, CustomerIntelligenceResponse
 
 router = APIRouter(prefix="/customers", tags=["customers"])
 
@@ -110,3 +111,30 @@ def update_customer(
     db.commit()
     db.refresh(customer)
     return customer
+
+
+@router.get("/{customer_id}/intelligence", response_model=CustomerIntelligenceResponse)
+def get_customer_intelligence(
+    customer_id: UUID,
+    principal: Principal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    customer = db.scalar(
+        select(Customer).where(Customer.id == customer_id, *customer_scope(principal))
+    )
+    if customer is None:
+        raise HTTPException(status_code=404, detail="Customer not found")
+
+    interactions = list(db.scalars(
+        select(Interaction).where(
+            Interaction.organization_id == principal.organization.id,
+            Interaction.customer_id == customer.id,
+        ).order_by(Interaction.occurred_at.desc()).limit(100)
+    ).all())
+    profile = db.scalar(
+        select(WeComContactProfile).where(
+            WeComContactProfile.organization_id == principal.organization.id,
+            WeComContactProfile.customer_id == customer.id,
+        ).order_by(WeComContactProfile.synced_at.desc())
+    )
+    return build_customer_intelligence(customer, interactions, profile)
