@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import hmac
 import struct
 from xml.etree import ElementTree
 
@@ -18,7 +19,7 @@ class WeComPayloadError(ValueError):
 def verify_signature(token: str, timestamp: str, nonce: str, encrypted: str, signature: str) -> bool:
     parts = sorted([token, timestamp, nonce, encrypted])
     expected = hashlib.sha1("".join(parts).encode("utf-8")).hexdigest()
-    return hashlib.compare_digest(expected, signature)
+    return hmac.compare_digest(expected, signature)
 
 
 def decrypt_message(encoded_key: str, encrypted: str, expected_corp_id: str) -> str:
