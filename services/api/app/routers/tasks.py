@@ -1,8 +1,9 @@
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.audit import write_audit
@@ -62,6 +63,117 @@ def create_customer_task(customer_id: UUID, payload: TaskCreate,
     db.commit()
     db.refresh(task)
     return task
+
+
+@router.get("/tasks/overview")
+def task_overview(
+    stale_days: int = Query(default=3, ge=1, le=30),
+    limit: int = Query(default=20, ge=1, le=100),
+    principal: Principal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Return actionable task queues and customers without recent contact."""
+    try:
+        org_tz = ZoneInfo(principal.organization.timezone_name or "Asia/Shanghai")
+    except (ZoneInfoNotFoundError, ValueError):
+        org_tz = ZoneInfo("Asia/Shanghai")
+
+    now_local = datetime.now(org_tz)
+    now_utc = now_local.astimezone(timezone.utc)
+    today_start = datetime.combine(now_local.date(), time.min, tzinfo=org_tz).astimezone(timezone.utc)
+    tomorrow_start = (datetime.combine(now_local.date(), time.min, tzinfo=org_tz)
+                      + timedelta(days=1)).astimezone(timezone.utc)
+    active_statuses = ("open", "in_progress")
+
+    task_statement = (
+        select(FollowUpTask, Customer.name.label("customer_name"), Customer.stage.label("customer_stage"))
+        .join(Customer, Customer.id == FollowUpTask.customer_id)
+        .where(
+            *visible_task_filter(principal),
+            Customer.organization_id == principal.organization.id,
+            FollowUpTask.status.in_(active_statuses),
+        )
+    )
+    if principal.role == "sales":
+        task_statement = task_statement.where(Customer.owner_user_id == principal.user.id)
+
+    task_rows = db.execute(task_statement.order_by(FollowUpTask.due_at.asc())).all()
+    overdue = []
+    due_today = []
+    for task, customer_name, customer_stage in task_rows:
+        due_value = task.due_at
+        if due_value.tzinfo is None:
+            due_value = due_value.replace(tzinfo=timezone.utc)
+        item = {
+            "id": str(task.id),
+            "customer_id": str(task.customer_id),
+            "customer_name": customer_name,
+            "customer_stage": customer_stage,
+            "title": task.title,
+            "assignee_user_id": str(task.assignee_user_id),
+            "due_at": task.due_at.isoformat(),
+            "priority": task.priority,
+            "status": task.status,
+        }
+        if due_value < now_utc:
+            overdue.append(item)
+        elif today_start <= due_value < tomorrow_start:
+            due_today.append(item)
+
+    last_contact = (
+        select(Interaction.customer_id.label("customer_id"),
+               func.max(Interaction.occurred_at).label("last_interaction_at"))
+        .where(Interaction.organization_id == principal.organization.id)
+        .group_by(Interaction.customer_id)
+        .subquery()
+    )
+    customer_statement = (
+        select(Customer, last_contact.c.last_interaction_at)
+        .outerjoin(last_contact, last_contact.c.customer_id == Customer.id)
+        .where(
+            Customer.organization_id == principal.organization.id,
+            Customer.stage.notin_({"won", "lost"}),
+        )
+    )
+    if principal.role == "sales":
+        customer_statement = customer_statement.where(Customer.owner_user_id == principal.user.id)
+
+    stale_cutoff = now_utc - timedelta(days=stale_days)
+    stale_customers = []
+    for customer, last_interaction_at in db.execute(customer_statement).all():
+        last_contact_at = last_interaction_at or customer.created_at
+        if last_contact_at is None:
+            continue
+        if last_contact_at.tzinfo is None:
+            last_contact_at = last_contact_at.replace(tzinfo=timezone.utc)
+        if last_contact_at <= stale_cutoff:
+            stale_customers.append({
+                "customer_id": str(customer.id),
+                "name": customer.name,
+                "stage": customer.stage,
+                "owner_user_id": str(customer.owner_user_id),
+                "last_contact_at": last_contact_at.isoformat(),
+                "stale_days": max(0, (now_utc - last_contact_at).days),
+            })
+    stale_customers.sort(key=lambda item: item["last_contact_at"])
+
+    return {
+        "generated_at": now_utc.isoformat(),
+        "timezone": org_tz.key,
+        "stale_days_threshold": stale_days,
+        "overdue_count": len(overdue),
+        "due_today_count": len(due_today),
+        "stale_customer_count": len(stale_customers),
+        "overdue_tasks": overdue[:limit],
+        "due_today_tasks": due_today[:limit],
+        "stale_customers": stale_customers[:limit],
+        "limitations": [
+            "逾期状态由当前时间与任务截止时间实时计算，不会修改任务状态。",
+            "失联判断基于已记录的互动时间；没有互动记录时使用客户创建时间作为保守代理。",
+            "默认失联阈值为 3 天，可通过 stale_days 调整；该阈值尚非经销商正式 SLA。",
+            "当前接口提供工作台数据，不主动发送微信或短信通知。",
+        ],
+    }
 
 
 @router.get("/tasks", response_model=list[TaskResponse])
