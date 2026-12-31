@@ -19,7 +19,13 @@ from app.integrations.wecom_crypto import (
     verify_signature,
 )
 from app.dependencies import Principal, get_current_principal
-from app.integrations.wecom_schemas import (\n    WeComEventResponse, WeComLinkRequest, WeComLinkResponse,\n    WeComProcessEventRequest, WeComProcessEventResponse,\n)
+from app.integrations.wecom_schemas import (
+    WeComEventResponse,
+    WeComLinkRequest,
+    WeComLinkResponse,
+    WeComProcessEventRequest,
+    WeComProcessEventResponse,
+)
 from app.models import Customer, FollowUpTask, Interaction, Organization, WeComCallbackEvent, WeComContactLink
 
 router = APIRouter(prefix="/integrations/wecom", tags=["WeCom integration"])
