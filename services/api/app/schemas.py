@@ -1,8 +1,8 @@
 from datetime import datetime
 from typing import Literal
+from uuid import UUID
 
 CustomerStage = Literal["new", "contacted", "qualified", "test_drive", "quoted", "negotiating", "won", "lost"]
-from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -44,6 +44,10 @@ class CustomerUpdate(BaseModel):
             if field in self.model_fields_set and getattr(self, field) is None:
                 raise ValueError(f"{field} cannot be null")
         return self
+
+
+class CustomerStageTransitionRequest(BaseModel):
+    stage: CustomerStage
 
 
 class CustomerResponse(BaseModel):
