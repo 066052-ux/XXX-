@@ -98,7 +98,7 @@ def verify_product_knowledge(
         raise HTTPException(status_code=404, detail="Knowledge entry not found")
     if entry.source_type == "official":
         _validate_source(entry.source_url, entry.source_type)
-    if entry.valid_until is not None and entry.valid_until <= datetime.now(timezone.utc):
+    expiry = entry.valid_until\n    if expiry is not None and expiry.tzinfo is None:\n        expiry = expiry.replace(tzinfo=timezone.utc)\n    if expiry is not None and expiry <= datetime.now(timezone.utc):
         raise HTTPException(status_code=409, detail="Expired knowledge cannot be verified")
     entry.verification_status = "verified"
     entry.verified_by_user_id = principal.user.id
