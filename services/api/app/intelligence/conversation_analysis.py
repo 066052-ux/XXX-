@@ -84,7 +84,7 @@ def analyze_conversation(
     if not objections:
         reply = stage_reply
     if preferred_model:
-        reply = reply.replace("尊界。", f"尊界{preferred_model}。")
+        reply = f"关于您关注的尊界{preferred_model}，" + reply
 
     return {
         "customer_id": customer_id,
