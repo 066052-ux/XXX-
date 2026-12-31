@@ -845,11 +845,14 @@ def test_follow_up_result_records_timeline_completes_task_and_creates_next_task(
     assert len(timeline.json()) == 1
     assert "S800" in timeline.json()[0]["summary"]
 
-    tasks = client.get("/api/v1/tasks", headers=headers).json()
+    tasks = client.get("/api/v1/tasks?status=open", headers=headers).json()
     assert len(tasks) == 1
     assert tasks[0]["id"] == result["next_task_id"]
     assert tasks[0]["title"] == "补齐预算与购车时间"
     assert tasks[0]["priority"] == "high"
+    completed = client.get("/api/v1/tasks?status=completed", headers=headers).json()
+    assert len(completed) == 1
+    assert completed[0]["id"] == task_id
 
 
 def test_follow_up_result_rejects_invalid_stage_and_cross_customer_task(crm):
