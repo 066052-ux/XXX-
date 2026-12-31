@@ -1,3 +1,4 @@
+from cryptography.fernet import Fernet, InvalidToken
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -10,6 +11,11 @@ class Settings(BaseSettings):
     jwt_secret_key: str = "INSECURE-LOCAL-ONLY-CHANGE-ME"
     jwt_issuer: str = "zunjie-sales-api"
     access_token_minutes: int = 30
+    wecom_token: str = ""
+    wecom_encoding_aes_key: str = ""
+    wecom_corp_id: str = ""
+    wecom_organization_slug: str = ""
+    wecom_event_encryption_key: str = ""
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -26,7 +32,7 @@ class Settings(BaseSettings):
                 raise ValueError("Production requires a unique JWT_SECRET_KEY of at least 32 characters")
             if self.database_url.startswith("sqlite"):
                 raise ValueError("Production must use PostgreSQL, not SQLite")
-        return self
+        wecom_values = [self.wecom_token, self.wecom_encoding_aes_key, self.wecom_corp_id, self.wecom_organization_slug, self.wecom_event_encryption_key]\n        if any(wecom_values) and not all(wecom_values):\n            raise ValueError("WeCom integration requires token, AES key, corp ID, organization slug and event encryption key")\n        if all(wecom_values):\n            try:\n                Fernet(self.wecom_event_encryption_key.encode("utf-8"))\n            except (ValueError, TypeError) as exc:\n                raise ValueError("WECOM_EVENT_ENCRYPTION_KEY must be a valid Fernet key") from exc\n        return self
 
 
 settings = Settings()
