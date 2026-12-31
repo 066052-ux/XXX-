@@ -1,5 +1,7 @@
 from datetime import datetime
 from typing import Literal
+
+CustomerStage = Literal["new", "contacted", "qualified", "test_drive", "quoted", "negotiating", "won", "lost"]
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -23,7 +25,7 @@ class CustomerCreate(BaseModel):
     preferred_model: str | None = Field(default=None, max_length=120)
     budget_note: str | None = Field(default=None, max_length=500)
     purchase_timeline: str | None = Field(default=None, max_length=120)
-    stage: str = Field(default="new", max_length=32)
+    stage: CustomerStage = "new"
     notes: str | None = None
 
 
@@ -33,7 +35,7 @@ class CustomerUpdate(BaseModel):
     preferred_model: str | None = Field(default=None, max_length=120)
     budget_note: str | None = Field(default=None, max_length=500)
     purchase_timeline: str | None = Field(default=None, max_length=120)
-    stage: str | None = Field(default=None, max_length=32)
+    stage: CustomerStage | None = None
     notes: str | None = None
 
     @model_validator(mode="after")
