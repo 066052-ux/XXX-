@@ -611,7 +611,10 @@ def test_stage_change_generates_followup_for_customer_owner(crm):
     assert tasks[0].assignee_user_id == ids["sales"]
     assert tasks[0].title == "尊界销售自动跟进：首次需求确认"
     assert tasks[0].status == "open"
-    assert tasks[0].due_at <= datetime.now(timezone.utc) + timedelta(hours=24, minutes=1)
+    due_at = tasks[0].due_at
+    if due_at.tzinfo is None:
+        due_at = due_at.replace(tzinfo=timezone.utc)
+    assert datetime.now(timezone.utc) < due_at <= datetime.now(timezone.utc) + timedelta(hours=24, minutes=1)
     session_generator.close()
 
 
