@@ -81,7 +81,8 @@ async def receive_callback(
     except Exception as exc:
         raise HTTPException(status_code=400, detail="Malformed WeCom callback XML") from exc
 
-    if event.get("ToUserName") != settings.wecom_corp_id:
+    callback_corp_id = event.get("ToUserName") or event.get("AuthCorpId")
+    if callback_corp_id != settings.wecom_corp_id:
         raise HTTPException(status_code=403, detail="WeCom corporation mismatch")
 
     organization = db.scalar(
@@ -100,7 +101,7 @@ async def receive_callback(
     record = WeComCallbackEvent(
         organization_id=organization.id,
         event_hash=event_hash,
-        event_type=event.get("Event") or event.get("MsgType") or "unknown",
+        event_type=event.get("Event") or event.get("InfoType") or event.get("MsgType") or "unknown",
         change_type=event.get("ChangeType") or None,
         external_user_id_ciphertext=cipher.encrypt(external_user_id.encode()).decode() if external_user_id else None,
         user_id_ciphertext=cipher.encrypt(user_id.encode()).decode() if user_id else None,
