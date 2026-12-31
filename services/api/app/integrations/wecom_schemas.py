@@ -4,6 +4,7 @@ from pydantic import BaseModel, ConfigDict
 
 
 class WeComEventResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
     id: UUID
     event_type: str
     change_type: str | None
