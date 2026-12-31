@@ -63,6 +63,8 @@ async def receive_callback(
     require_wecom_config()
     try:
         body = await request.body()
+        if len(body) > 1_048_576:
+            raise HTTPException(status_code=413, detail="WeCom callback payload too large")
         from xml.etree import ElementTree
         root = ElementTree.fromstring(body)
         encrypted = root.findtext("Encrypt")
