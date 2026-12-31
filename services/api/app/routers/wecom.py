@@ -1,5 +1,7 @@
 import hashlib
 from datetime import datetime, timezone
+import hashlib
+from uuid import UUID
 
 from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -7,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.audit import write_audit
 from app.config import settings
 from app.database import get_db
 from app.integrations.wecom_crypto import (
@@ -16,7 +19,9 @@ from app.integrations.wecom_crypto import (
     parse_xml_message,
     verify_signature,
 )
-from app.models import Organization, WeComCallbackEvent
+from app.dependencies import Principal, get_current_principal
+from app.integrations.wecom_schemas import WeComEventResponse, WeComLinkRequest, WeComLinkResponse
+from app.models import Customer, Organization, WeComCallbackEvent, WeComContactLink
 
 router = APIRouter(prefix="/integrations/wecom", tags=["WeCom integration"])
 
@@ -115,3 +120,102 @@ async def receive_callback(
         if duplicate is None:
             raise HTTPException(status_code=500, detail="Unable to persist WeCom callback event")
     return Response(content="success", media_type="text/plain")
+
+
+def require_wecom_manager(principal: Principal) -> None:
+    if principal.role not in {"owner", "admin", "manager"}:
+        raise HTTPException(status_code=403, detail="Manager role required")
+
+
+@router.get("/events", response_model=list[WeComEventResponse])
+def list_callback_events(
+    status_filter: str = Query(default="received", alias="status", pattern="^(received|linked|processed)$"),
+    limit: int = Query(default=50, ge=1, le=200),
+    principal: Principal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+) -> list[WeComCallbackEvent]:
+    require_wecom_manager(principal)
+    statement = (
+        select(WeComCallbackEvent)
+        .where(
+            WeComCallbackEvent.organization_id == principal.organization.id,
+            WeComCallbackEvent.processing_status == status_filter,
+        )
+        .order_by(WeComCallbackEvent.received_at.desc())
+        .limit(limit)
+    )
+    return list(db.scalars(statement).all())
+
+
+@router.post("/events/{event_id}/link-customer", response_model=WeComLinkResponse)
+def link_event_to_customer(
+    event_id: UUID,
+    payload: WeComLinkRequest,
+    principal: Principal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+) -> WeComLinkResponse:
+    require_wecom_manager(principal)
+    if not settings.wecom_enabled:
+        raise HTTPException(status_code=503, detail="WeCom callback integration is not configured")
+    event = db.scalar(
+        select(WeComCallbackEvent).where(
+            WeComCallbackEvent.id == event_id,
+            WeComCallbackEvent.organization_id == principal.organization.id,
+        )
+    )
+    if event is None:
+        raise HTTPException(status_code=404, detail="WeCom event not found")
+    if not event.external_user_id_ciphertext:
+        raise HTTPException(status_code=422, detail="Event does not contain an external contact identifier")
+    customer = db.scalar(
+        select(Customer).where(
+            Customer.id == payload.customer_id,
+            Customer.organization_id == principal.organization.id,
+        )
+    )
+    if customer is None:
+        raise HTTPException(status_code=404, detail="Customer not found")
+
+    try:
+        external_user_id = Fernet(settings.wecom_event_encryption_key.encode()).decrypt(
+            event.external_user_id_ciphertext.encode()
+        ).decode()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Unable to decrypt WeCom contact identifier") from exc
+
+    external_hash = hashlib.sha256(external_user_id.encode()).hexdigest()
+    link = db.scalar(
+        select(WeComContactLink).where(
+            WeComContactLink.organization_id == principal.organization.id,
+            WeComContactLink.external_user_id_hash == external_hash,
+        )
+    )
+    if link is None:
+        link = WeComContactLink(
+            organization_id=principal.organization.id,
+            external_user_id_hash=external_hash,
+            external_user_id_ciphertext=event.external_user_id_ciphertext,
+            customer_id=customer.id,
+            linked_by_user_id=principal.user.id,
+        )
+        db.add(link)
+    else:
+        link.customer_id = customer.id
+        link.external_user_id_ciphertext = event.external_user_id_ciphertext
+        link.linked_by_user_id = principal.user.id
+        link.updated_at = datetime.now(timezone.utc)
+
+    event.processing_status = "linked"
+    event.processed_at = datetime.now(timezone.utc)
+    db.flush()
+    write_audit(
+        db,
+        organization_id=principal.organization.id,
+        actor_user_id=principal.user.id,
+        action="wecom.contact_linked",
+        resource_type="wecom_contact_link",
+        resource_id=str(link.id),
+        changes={"customer_id": str(customer.id), "event_id": str(event.id)},
+    )
+    db.commit()
+    return WeComLinkResponse(event_id=event.id, customer_id=customer.id, linked=True)
