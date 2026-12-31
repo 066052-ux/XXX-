@@ -34,6 +34,12 @@ def analyze_conversation(customer_id: str, channel: str, text: str) -> dict[str,
         if matched:
             start = normalized.find(matched)
             excerpt = normalized[max(0, start - 24): min(len(normalized), start + len(matched) + 36)]
+            # Evidence excerpts may contain personal data copied from chat.
+            # Mask common mainland China mobile numbers, email addresses and PRC ID numbers
+            # before returning any excerpt to the caller.
+            excerpt = re.sub(r"(?<!\d)1[3-9]\d{9}(?!\d)", "[手机号已脱敏]", excerpt)
+            excerpt = re.sub(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", "[邮箱已脱敏]", excerpt)
+            excerpt = re.sub(r"(?<!\d)\d{17}[0-9Xx](?!\d)", "[证件号已脱敏]", excerpt)
             evidence.append({
                 "category": category,
                 "evidence": excerpt,
