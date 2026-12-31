@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.database import get_db
 from app.models import Membership, Organization, User
 from app.schemas import LoginRequest, TokenResponse
@@ -41,5 +42,5 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> TokenResponse
 
     return TokenResponse(
         access_token=create_access_token(user.id, organization.id),
-        expires_in=30 * 60,
+        expires_in=settings.access_token_minutes * 60,
     )
