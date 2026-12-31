@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -55,5 +56,68 @@ class CustomerResponse(BaseModel):
     stage: str
     notes: str | None
     owner_user_id: UUID
+    created_at: datetime
+    updated_at: datetime
+
+
+class InteractionCreate(BaseModel):
+    channel: Literal["phone", "wechat", "visit", "test_drive", "email", "other"]
+    direction: Literal["inbound", "outbound", "internal"]
+    summary: str = Field(min_length=1, max_length=5000)
+    occurred_at: datetime
+    external_event_id: str | None = Field(default=None, max_length=160)
+
+
+class InteractionResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    customer_id: UUID
+    owner_user_id: UUID
+    channel: str
+    direction: str
+    summary: str
+    occurred_at: datetime
+    external_event_id: str | None
+    created_at: datetime
+
+
+class TaskCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=160)
+    description: str | None = None
+    due_at: datetime
+    priority: Literal["low", "normal", "high", "urgent"] = "normal"
+    assignee_user_id: UUID | None = None
+
+
+class TaskUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=160)
+    description: str | None = None
+    due_at: datetime | None = None
+    status: Literal["open", "in_progress", "completed", "cancelled"] | None = None
+    priority: Literal["low", "normal", "high", "urgent"] | None = None
+    assignee_user_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def reject_null_required_fields(self):
+        for field in ("title", "due_at", "status", "priority"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
+
+
+class TaskResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    customer_id: UUID
+    assignee_user_id: UUID
+    created_by_user_id: UUID
+    title: str
+    description: str | None
+    due_at: datetime
+    status: str
+    priority: str
+    completed_at: datetime | None
     created_at: datetime
     updated_at: datetime
