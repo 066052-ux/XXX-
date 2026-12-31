@@ -9,7 +9,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.database import Base, get_db
 from app.main import app
-from app.models import Customer, Membership, Organization, User
+from app.models import Customer, FollowUpTask, Interaction, Membership, Organization, User
 from app.security import create_access_token, hash_password
 
 
@@ -36,6 +36,7 @@ def crm():
         Membership(organization_id=org.id, user_id=analyst.id, role="analyst"),
     ])
     customer = Customer(organization_id=org.id, owner_user_id=sales.id, name="测试客户")
+    manager_customer = Customer(organization_id=org.id, owner_user_id=manager.id, name="经理客户")
     foreign_org = Organization(name="Foreign Org", slug=f"foreign-{uuid4().hex[:8]}")
     db.add(foreign_org)
     db.flush()
@@ -44,10 +45,25 @@ def crm():
     db.add(foreign_user)
     db.flush()
     foreign_customer = Customer(organization_id=foreign_org.id, owner_user_id=foreign_user.id, name="其他组织客户")
-    db.add_all([customer, foreign_customer])
+    db.add_all([customer, manager_customer, foreign_customer])
+    db.flush()
+    manager_task = FollowUpTask(
+        organization_id=org.id, customer_id=manager_customer.id,
+        assignee_user_id=manager.id, created_by_user_id=manager.id,
+        title="经理客户跟进", due_at=datetime.now(timezone.utc) + timedelta(days=1),
+        status="open", priority="normal",
+    )
+    manager_interaction = Interaction(
+        organization_id=org.id, customer_id=manager_customer.id,
+        owner_user_id=manager.id, created_by_user_id=manager.id,
+        channel="phone", direction="outbound", summary="经理客户电话沟通",
+        occurred_at=datetime.now(timezone.utc),
+    )
+    db.add_all([manager_task, manager_interaction])
     db.commit()
     ids = {"org": org.id, "sales": sales.id, "manager": manager.id,
-           "analyst": analyst.id, "customer": customer.id, "foreign_customer": foreign_customer.id}
+           "analyst": analyst.id, "customer": customer.id, "manager_customer": manager_customer.id,
+           "foreign_customer": foreign_customer.id}
 
     def override_get_db():
         session = TestingSession()
@@ -138,4 +154,20 @@ def test_workbench_summary_is_scoped_and_returns_core_metrics(crm):
     assert data["customers_by_stage"] == {"new": 1}
     assert data["open_task_count"] == 0
     assert data["overdue_task_count"] == 0
+    assert data["upcoming_tasks"] == []
     assert data["recent_interactions"] == []
+    task_list = client.get("/api/v1/tasks", headers=headers)
+    assert task_list.status_code == 200
+    assert task_list.json() == []
+
+
+def test_manager_workbench_includes_team_activity(crm):
+    client, ids = crm
+    headers = auth(ids["manager"], ids["org"])
+    response = client.get("/api/v1/workbench/summary", headers=headers)
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["customer_count"] == 2
+    assert data["open_task_count"] == 1
+    assert len(data["upcoming_tasks"]) == 1
+    assert len(data["recent_interactions"]) == 1
