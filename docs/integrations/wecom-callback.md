@@ -62,3 +62,17 @@ python -m pip install -e ".[test]"
 python -m pytest
 alembic heads
 ```
+
+
+## 管理端事件收件箱与人工客户绑定
+
+- `GET /api/v1/integrations/wecom/events?status=received&limit=50`
+  - 仅 `owner/admin/manager` 可查看当前组织的事件收件箱。
+  - 返回事件类型、变更类型、接收时间和处理状态，不暴露加密标识。
+- `POST /api/v1/integrations/wecom/events/{event_id}/link-customer`
+  - 请求体：`{"customer_id":"<CRM customer UUID>"}`
+  - 仅管理角色可执行；事件与客户必须属于当前组织。
+  - 外部联系人 ID 使用 Fernet 加密保存，并以 SHA-256 摘要建立组织内唯一映射。
+  - 操作写入审计日志，事件状态改为 `linked`。
+
+这是人工审核绑定，不是自动客户识别。V1 当前尚未同步企业微信客户详情，也不会把事件自动转成互动时间线或自动发消息。
