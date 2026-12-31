@@ -165,6 +165,8 @@ def analyze_customer_conversation(
         customer_id=str(customer.id),
         channel=payload.channel,
         text=payload.conversation_text,
+        stage=customer.stage,
+        preferred_model=customer.preferred_model,
     )
 
 
