@@ -84,6 +84,14 @@ def test_product_knowledge_requires_manager_and_manual_verification():
             assert visible.status_code == 200
             assert len(visible.json()) == 1
             assert visible.json()[0]["fact_value"] == "仅用于测试的待核验内容"
+
+            comparison = client.get(
+                "/api/v1/product-knowledge/compare?model_name=尊界%20S800",
+                headers=_auth(ids["sales"], ids["org"]),
+            )
+            assert comparison.status_code == 200, comparison.text
+            assert comparison.json()["versions"][0]["version_name"] == "待官方核验版本"
+            assert comparison.json()["versions"][0]["facts"][0]["fact_key"] == "test_fact"
     finally:
         app.dependency_overrides.clear()
         db.close()
