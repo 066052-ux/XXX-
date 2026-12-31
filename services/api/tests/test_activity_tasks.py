@@ -226,3 +226,68 @@ def test_sales_cannot_read_wecom_event_inbox(crm):
         headers=auth(ids["sales"], ids["org"]),
     )
     assert response.status_code == 403
+
+
+def test_linked_wecom_event_creates_timeline_and_followup_task(crm, monkeypatch):
+    client, ids = crm
+    encryption_key = Fernet.generate_key().decode()
+    monkeypatch.setattr(wecom_module.settings, "wecom_token", "callback-token")
+    monkeypatch.setattr(wecom_module.settings, "wecom_encoding_aes_key", "A" * 43)
+    monkeypatch.setattr(wecom_module.settings, "wecom_corp_id", "wx-corp")
+    monkeypatch.setattr(wecom_module.settings, "wecom_organization_slug", "test-org")
+    monkeypatch.setattr(wecom_module.settings, "wecom_event_encryption_key", encryption_key)
+
+    session_generator = app.dependency_overrides[get_db]()
+    db = next(session_generator)
+    external_id = "external-user-for-followup"
+    external_hash = __import__("hashlib").sha256(external_id.encode()).hexdigest()
+    encrypted_id = Fernet(encryption_key.encode()).encrypt(external_id.encode()).decode()
+    event = WeComCallbackEvent(
+        organization_id=ids["org"], event_hash="b" * 64,
+        event_type="change_external_contact", change_type="add_external_contact",
+        external_user_id_ciphertext=encrypted_id,
+        received_at=datetime.now(timezone.utc), processing_status="linked",
+    )
+    db.add(event)
+    db.flush()
+    db.add(WeComContactLink(
+        organization_id=ids["org"], external_user_id_hash=external_hash,
+        external_user_id_ciphertext=encrypted_id, customer_id=ids["customer"],
+        linked_by_user_id=ids["manager"],
+    ))
+    db.commit()
+    event_id = event.id
+    session_generator.close()
+
+    response = client.post(
+        f"/api/v1/integrations/wecom/events/{event_id}/create-follow-up",
+        headers=auth(ids["manager"], ids["org"]),
+        json={
+            "due_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
+            "task_title": "联系客户确认尊界 S800 试驾",
+            "priority": "high",
+        },
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["status"] == "processed"
+
+    session_generator = app.dependency_overrides[get_db]()
+    db = next(session_generator)
+    interaction = db.get(Interaction, result["interaction_id"])
+    task = db.get(FollowUpTask, result["task_id"])
+    processed_event = db.get(WeComCallbackEvent, event_id)
+    assert interaction.channel == "wechat"
+    assert interaction.direction == "internal"
+    assert "不代表已获取聊天正文" in interaction.summary
+    assert task.assignee_user_id == ids["sales"]
+    assert task.priority == "high"
+    assert processed_event.processing_status == "processed"
+    session_generator.close()
+
+    repeated = client.post(
+        f"/api/v1/integrations/wecom/events/{event_id}/create-follow-up",
+        headers=auth(ids["manager"], ids["org"]),
+        json={"due_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()},
+    )
+    assert repeated.status_code == 409
