@@ -207,7 +207,7 @@ def link_event_to_customer(
         link.updated_at = datetime.now(timezone.utc)
 
     event.processing_status = "linked"
-    event.processed_at = datetime.now(timezone.utc)
+    event.processed_at = None
     db.flush()
     write_audit(
         db,
