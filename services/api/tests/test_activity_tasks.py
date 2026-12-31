@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from uuid import UUID
 from uuid import uuid4
 
 import pytest
@@ -274,8 +275,8 @@ def test_linked_wecom_event_creates_timeline_and_followup_task(crm, monkeypatch)
 
     session_generator = app.dependency_overrides[get_db]()
     db = next(session_generator)
-    interaction = db.get(Interaction, result["interaction_id"])
-    task = db.get(FollowUpTask, result["task_id"])
+    interaction = db.get(Interaction, UUID(result["interaction_id"]))
+    task = db.get(FollowUpTask, UUID(result["task_id"]))
     processed_event = db.get(WeComCallbackEvent, event_id)
     assert interaction.channel == "wechat"
     assert interaction.direction == "internal"
