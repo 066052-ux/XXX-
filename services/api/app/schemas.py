@@ -121,3 +121,28 @@ class TaskResponse(BaseModel):
     completed_at: datetime | None
     created_at: datetime
     updated_at: datetime
+
+
+class CustomerIntelligenceFact(BaseModel):
+    field: str
+    value: str
+    source: str
+
+
+class CustomerIntelligenceAction(BaseModel):
+    priority: Literal["high", "normal", "low"]
+    action: str
+    reason: str
+
+
+class CustomerIntelligenceResponse(BaseModel):
+    customer_id: UUID
+    stage: str
+    facts: list[CustomerIntelligenceFact]
+    unknowns: list[str]
+    next_actions: list[CustomerIntelligenceAction]
+    last_interaction_at: datetime | None
+    analysis_mode: str
+    conversion_probability: None = None
+    limitations: list[str]
+    generated_at: datetime
