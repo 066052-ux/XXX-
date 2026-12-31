@@ -758,3 +758,42 @@ def test_task_overview_ranks_customers_with_explainable_operational_score(crm):
     assert any("预算信息尚未记录" in reason for reason in ranked[0]["reasons"])
     assert any("购车时间尚未确认" in reason for reason in ranked[0]["reasons"])
     assert any("不是成交概率" in item for item in result["limitations"])
+
+
+def test_daily_sales_plan_prioritizes_overdue_and_today_tasks_and_scopes_customers(crm):
+    client, ids = crm
+    session_generator = app.dependency_overrides[get_db]()
+    db = next(session_generator)
+    db.add_all([
+        FollowUpTask(
+            organization_id=ids["org"], customer_id=ids["customer"],
+            assignee_user_id=ids["sales"], created_by_user_id=ids["sales"],
+            title="今日客户回访", due_at=datetime.now(timezone.utc) + timedelta(hours=1),
+            status="open", priority="high",
+        ),
+        FollowUpTask(
+            organization_id=ids["org"], customer_id=ids["customer"],
+            assignee_user_id=ids["sales"], created_by_user_id=ids["sales"],
+            title="逾期试驾回访", due_at=datetime.now(timezone.utc) - timedelta(hours=1),
+            status="open", priority="urgent",
+        ),
+    ])
+    db.commit()
+    session_generator.close()
+
+    response = client.get(
+        "/api/v1/tasks/daily-plan",
+        headers=auth(ids["sales"], ids["org"]),
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["task_count"] == 2
+    assert result["task_items"][0]["title"] == "逾期试驾回访"
+    assert result["task_items"][0]["urgency"] == "overdue"
+    assert result["task_items"][1]["title"] == "今日客户回访"
+    assert result["task_items"][1]["urgency"] == "due_today"
+    assert result["customer_focus"][0]["customer_id"] == str(ids["customer"])
+    assert result["customer_focus"][0]["recommended_action"]
+    assert all(item["customer_id"] != str(ids["manager_customer"]) for item in result["customer_focus"])
+    assert all(item["customer_id"] != str(ids["foreign_customer"]) for item in result["customer_focus"])
+    assert any("只读" in item for item in result["limitations"])
