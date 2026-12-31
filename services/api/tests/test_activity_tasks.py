@@ -133,6 +133,7 @@ def test_workbench_summary_is_scoped_and_returns_core_metrics(crm):
     response = client.get("/api/v1/workbench/summary", headers=headers)
     assert response.status_code == 200, response.text
     data = response.json()
+    assert data["timezone"] == "Asia/Shanghai"
     assert data["customer_count"] == 1
     assert data["customers_by_stage"] == {"new": 1}
     assert data["open_task_count"] == 0
