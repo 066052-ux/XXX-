@@ -129,3 +129,22 @@ class AuditLog(Base):
     changes: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     request_id: Mapped[str | None] = mapped_column(String(80))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class WeComCallbackEvent(Base):
+    __tablename__ = "wecom_callback_events"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "event_hash", name="uq_wecom_event_org_hash"),
+        Index("ix_wecom_events_org_status_received", "organization_id", "processing_status", "received_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=new_id)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False)
+    event_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    change_type: Mapped[str | None] = mapped_column(String(80))
+    external_user_id_ciphertext: Mapped[str | None] = mapped_column(Text)
+    user_id_ciphertext: Mapped[str | None] = mapped_column(Text)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    processing_status: Mapped[str] = mapped_column(String(24), default="received", nullable=False)
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
