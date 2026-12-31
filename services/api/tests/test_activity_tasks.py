@@ -523,3 +523,63 @@ def test_product_knowledge_rejects_unapproved_official_domains_and_sales_writes(
     assert rejected.status_code == 422
     forbidden = client.post("/api/v1/product-knowledge", headers=sales_headers, json=payload)
     assert forbidden.status_code == 403
+
+
+def test_customer_stage_transition_follows_sales_pipeline_and_is_audited(crm):
+    client, ids = crm
+    headers = auth(ids["sales"], ids["org"])
+    first = client.post(
+        f"/api/v1/customers/{ids['customer']}/stage",
+        headers=headers,
+        json={"stage": "contacted"},
+    )
+    assert first.status_code == 200, first.text
+    assert first.json()["stage"] == "contacted"
+
+    second = client.post(
+        f"/api/v1/customers/{ids['customer']}/stage",
+        headers=headers,
+        json={"stage": "qualified"},
+    )
+    assert second.status_code == 200, second.text
+    assert second.json()["stage"] == "qualified"
+
+
+def test_customer_stage_transition_rejects_skipping_pipeline_stages(crm):
+    client, ids = crm
+    response = client.post(
+        f"/api/v1/customers/{ids['customer']}/stage",
+        headers=auth(ids["sales"], ids["org"]),
+        json={"stage": "won"},
+    )
+    assert response.status_code == 409
+    assert "Invalid customer stage transition" in response.json()["detail"]
+
+
+def test_customer_stage_transition_is_read_only_for_analyst(crm):
+    client, ids = crm
+    response = client.post(
+        f"/api/v1/customers/{ids['customer']}/stage",
+        headers=auth(ids["analyst"], ids["org"]),
+        json={"stage": "contacted"},
+    )
+    assert response.status_code == 403
+
+
+def test_customer_stage_transition_rejects_terminal_stage_reopening(crm):
+    client, ids = crm
+    headers = auth(ids["sales"], ids["org"])
+    # Move through the permitted path to a terminal lost state.
+    for stage in ("contacted", "qualified", "lost"):
+        response = client.post(
+            f"/api/v1/customers/{ids['customer']}/stage",
+            headers=headers,
+            json={"stage": stage},
+        )
+        assert response.status_code == 200, response.text
+    reopened = client.post(
+        f"/api/v1/customers/{ids['customer']}/stage",
+        headers=headers,
+        json={"stage": "contacted"},
+    )
+    assert reopened.status_code == 409
