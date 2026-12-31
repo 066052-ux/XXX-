@@ -10,7 +10,7 @@ from app.dependencies import Principal, get_current_principal
 from app.models import Customer, Interaction, WeComContactProfile
 from app.intelligence.customer_intelligence import build_customer_intelligence
 from app.intelligence.conversation_analysis import analyze_conversation
-from app.schemas import (CustomerCreate, CustomerResponse, CustomerUpdate, CustomerIntelligenceResponse, ConversationAnalysisRequest, ConversationAnalysisResponse)
+from app.schemas import (CustomerCreate, CustomerResponse, CustomerUpdate, CustomerIntelligenceResponse, ConversationAnalysisRequest, ConversationAnalysisResponse, CustomerStageTransitionRequest)
 
 router = APIRouter(prefix="/customers", tags=["customers"])
 
@@ -160,3 +160,52 @@ def analyze_customer_conversation(
         channel=payload.channel,
         text=payload.conversation_text,
     )
+
+
+STAGE_TRANSITIONS = {
+    "new": {"contacted"},
+    "contacted": {"qualified", "new"},
+    "qualified": {"test_drive", "quoted", "negotiating", "lost"},
+    "test_drive": {"quoted", "negotiating", "lost"},
+    "quoted": {"negotiating", "won", "lost"},
+    "negotiating": {"quoted", "won", "lost"},
+    "won": set(),
+    "lost": set(),
+}
+
+
+@router.post("/{customer_id}/stage", response_model=CustomerResponse)
+def transition_customer_stage(
+    customer_id: UUID,
+    payload: CustomerStageTransitionRequest,
+    principal: Principal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+) -> Customer:
+    if principal.role == "analyst":
+        raise HTTPException(status_code=403, detail="Read-only role")
+    customer = db.scalar(
+        select(Customer).where(Customer.id == customer_id, *customer_scope(principal))
+    )
+    if customer is None:
+        raise HTTPException(status_code=404, detail="Customer not found")
+    previous_stage = customer.stage
+    if payload.stage == previous_stage:
+        raise HTTPException(status_code=409, detail="Customer is already in this stage")
+    if payload.stage not in STAGE_TRANSITIONS.get(previous_stage, set()):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Invalid customer stage transition: {previous_stage} -> {payload.stage}",
+        )
+    customer.stage = payload.stage
+    write_audit(
+        db,
+        organization_id=principal.organization.id,
+        actor_user_id=principal.user.id,
+        action="customer.stage_changed",
+        resource_type="customer",
+        resource_id=str(customer.id),
+        changes={"from": previous_stage, "to": payload.stage},
+    )
+    db.commit()
+    db.refresh(customer)
+    return customer
