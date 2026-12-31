@@ -146,3 +146,30 @@ class CustomerIntelligenceResponse(BaseModel):
     conversion_probability: None = None
     limitations: list[str]
     generated_at: datetime
+
+
+
+class ConversationAnalysisRequest(BaseModel):
+    conversation_text: str = Field(min_length=2, max_length=12000)
+    channel: Literal["wechat", "phone", "visit", "email", "other"] = "wechat"
+
+
+class ConversationEvidence(BaseModel):
+    category: str
+    evidence: str
+    interpretation: str
+    confidence: Literal["explicit"] = "explicit"
+
+
+class ConversationAnalysisResponse(BaseModel):
+    customer_id: UUID
+    channel: str
+    evidence: list[ConversationEvidence]
+    objections: list[str]
+    unknowns: list[str]
+    recommended_questions: list[str]
+    reply_draft: str
+    follow_up_suggestion: str
+    analysis_mode: str
+    persisted: bool = False
+    limitations: list[str]
