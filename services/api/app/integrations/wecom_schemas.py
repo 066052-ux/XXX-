@@ -35,3 +35,16 @@ class WeComProcessEventResponse(BaseModel):
     task_id: UUID
     customer_id: UUID
     status: str
+
+
+class WeComContactProfileResponse(BaseModel):
+    external_user_hash: str
+    display_name: str | None
+    position: str | None
+    company_name: str | None
+    company_full_name: str | None
+    contact_type: int | None
+    add_way: int | None
+    state: str | None
+    follow_users: list[dict]
+    synced_at: datetime
