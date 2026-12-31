@@ -11,7 +11,7 @@ from app.dependencies import Principal, get_current_principal
 from app.models import Customer, FollowUpTask, Interaction, WeComContactProfile
 from app.intelligence.customer_intelligence import build_customer_intelligence
 from app.intelligence.conversation_analysis import analyze_conversation
-from app.schemas import (CustomerCreate, CustomerResponse, CustomerUpdate, CustomerIntelligenceResponse, ConversationAnalysisRequest, ConversationAnalysisResponse, CustomerStageTransitionRequest)
+from app.schemas import (CustomerCreate, CustomerResponse, CustomerUpdate, CustomerIntelligenceResponse, ConversationAnalysisRequest, ConversationAnalysisResponse, CustomerStageTransitionRequest, FollowUpResultCreate, FollowUpResultResponse)
 
 router = APIRouter(prefix="/customers", tags=["customers"])
 
@@ -256,3 +256,137 @@ def transition_customer_stage(
     db.commit()
     db.refresh(customer)
     return customer
+
+
+@router.post("/{customer_id}/follow-up-results", response_model=FollowUpResultResponse, status_code=status.HTTP_201_CREATED)
+def record_follow_up_result(
+    customer_id: UUID,
+    payload: FollowUpResultCreate,
+    principal: Principal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Persist a verified sales outcome and close/create tasks atomically."""
+    if principal.role == "analyst":
+        raise HTTPException(status_code=403, detail="Read-only role")
+    customer = db.scalar(
+        select(Customer).where(Customer.id == customer_id, *customer_scope(principal))
+    )
+    if customer is None:
+        raise HTTPException(status_code=404, detail="Customer not found")
+
+    task = None
+    if payload.task_id:
+        task = db.scalar(
+            select(FollowUpTask).where(
+                FollowUpTask.id == payload.task_id,
+                FollowUpTask.organization_id == principal.organization.id,
+                FollowUpTask.customer_id == customer.id,
+            )
+        )
+        if task is None:
+            raise HTTPException(status_code=404, detail="Follow-up task not found")
+        if principal.role == "sales" and task.assignee_user_id != principal.user.id:
+            raise HTTPException(status_code=404, detail="Follow-up task not found")
+        if task.status not in {"open", "in_progress"}:
+            raise HTTPException(status_code=409, detail="Follow-up task is not open")
+
+    previous_stage = customer.stage
+    if payload.next_stage and payload.next_stage != previous_stage:
+        if payload.next_stage not in STAGE_TRANSITIONS.get(previous_stage, set()):
+            raise HTTPException(
+                status_code=409,
+                detail=f"Invalid customer stage transition: {previous_stage} -> {payload.next_stage}",
+            )
+        customer.stage = payload.next_stage
+
+    now = datetime.now(timezone.utc)
+    interaction = Interaction(
+        organization_id=principal.organization.id,
+        customer_id=customer.id,
+        owner_user_id=customer.owner_user_id,
+        created_by_user_id=principal.user.id,
+        channel=payload.channel,
+        direction=payload.direction,
+        summary=payload.summary,
+        occurred_at=payload.occurred_at,
+    )
+    db.add(interaction)
+    db.flush()
+
+    completed_task_id = None
+    if task is not None:
+        task.status = "completed"
+        task.completed_at = now
+        completed_task_id = task.id
+        write_audit(
+            db,
+            organization_id=principal.organization.id,
+            actor_user_id=principal.user.id,
+            action="task.completed_from_follow_up",
+            resource_type="follow_up_task",
+            resource_id=str(task.id),
+            changes={"interaction_id": str(interaction.id), "outcome": payload.outcome},
+        )
+
+    next_task = None
+    if payload.next_task_title and payload.next_task_due_at:
+        next_task = FollowUpTask(
+            organization_id=principal.organization.id,
+            customer_id=customer.id,
+            assignee_user_id=customer.owner_user_id,
+            created_by_user_id=principal.user.id,
+            title=payload.next_task_title,
+            description=f"根据跟进结果（{payload.outcome}）创建；请按实际沟通内容执行。",
+            due_at=payload.next_task_due_at,
+            status="open",
+            priority=payload.next_task_priority,
+        )
+        db.add(next_task)
+        db.flush()
+        write_audit(
+            db,
+            organization_id=principal.organization.id,
+            actor_user_id=principal.user.id,
+            action="task.created_from_follow_up",
+            resource_type="follow_up_task",
+            resource_id=str(next_task.id),
+            changes={"interaction_id": str(interaction.id), "outcome": payload.outcome},
+        )
+
+    write_audit(
+        db,
+        organization_id=principal.organization.id,
+        actor_user_id=principal.user.id,
+        action="customer.follow_up_recorded",
+        resource_type="customer",
+        resource_id=str(customer.id),
+        changes={
+            "outcome": payload.outcome,
+            "interaction_id": str(interaction.id),
+            "completed_task_id": str(completed_task_id) if completed_task_id else None,
+            "next_task_id": str(next_task.id) if next_task else None,
+            "stage_from": previous_stage,
+            "stage_to": customer.stage,
+        },
+    )
+    if customer.stage != previous_stage:
+        write_audit(
+            db,
+            organization_id=principal.organization.id,
+            actor_user_id=principal.user.id,
+            action="customer.stage_changed",
+            resource_type="customer",
+            resource_id=str(customer.id),
+            changes={"from": previous_stage, "to": customer.stage, "source": "follow_up_result"},
+        )
+
+    db.commit()
+    return {
+        "customer_id": customer.id,
+        "interaction_id": interaction.id,
+        "outcome": payload.outcome,
+        "customer_stage": customer.stage,
+        "completed_task_id": completed_task_id,
+        "next_task_id": next_task.id if next_task else None,
+        "recorded_at": now,
+    }
