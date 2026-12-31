@@ -98,6 +98,11 @@ def update_customer(
         raise HTTPException(status_code=404, detail="Customer not found")
 
     changes = payload.model_dump(exclude_unset=True)
+    if "stage" in changes:
+        raise HTTPException(
+            status_code=409,
+            detail="Use the dedicated customer stage transition endpoint",
+        )
     for key, value in changes.items():
         setattr(customer, key, value)
     write_audit(
