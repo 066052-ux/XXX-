@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.audit import write_audit
 from app.database import get_db
 from app.dependencies import Principal, get_current_principal
-from app.models import Customer, FollowUpTask, Membership
+from app.models import Customer, FollowUpTask, Interaction, Membership
 from app.schemas import TaskCreate, TaskResponse, TaskUpdate
 
 router = APIRouter(tags=["follow-up tasks"])
@@ -157,6 +157,64 @@ def task_overview(
             })
     stale_customers.sort(key=lambda item: item["last_contact_at"])
 
+    # Transparent operational score, not a conversion-probability model.
+    overdue_by_customer: dict[str, int] = {}
+    for item in overdue:
+        overdue_by_customer[item["customer_id"]] = overdue_by_customer.get(item["customer_id"], 0) + 1
+
+    priority_customers = []
+    for customer, last_interaction_at in db.execute(customer_statement).all():
+        last_contact_at = last_interaction_at or customer.created_at
+        if last_contact_at is None:
+            contact_age_days = 0
+        else:
+            if last_contact_at.tzinfo is None:
+                last_contact_at = last_contact_at.replace(tzinfo=timezone.utc)
+            contact_age_days = max(0, (now_utc - last_contact_at).days)
+
+        score = {
+            "new": 10,
+            "contacted": 15,
+            "qualified": 25,
+            "test_drive": 30,
+            "quoted": 25,
+            "negotiating": 25,
+        }.get(customer.stage, 0)
+        reasons = [f"当前销售阶段：{customer.stage}"]
+        if contact_age_days >= stale_days:
+            score += min(25, 10 + (contact_age_days - stale_days) * 3)
+            reasons.append(f"已 {contact_age_days} 天没有记录沟通")
+        if not customer.preferred_model:
+            score += 5
+            reasons.append("意向车型尚未确认")
+        if not customer.budget_note:
+            score += 3
+            reasons.append("预算信息尚未记录")
+        if not customer.purchase_timeline:
+            score += 7
+            reasons.append("购车时间尚未确认")
+        overdue_count = overdue_by_customer.get(str(customer.id), 0)
+        if overdue_count:
+            score += min(20, overdue_count * 10)
+            reasons.append(f"有 {overdue_count} 项逾期任务")
+
+        priority = "high" if score >= 50 else "medium" if score >= 30 else "normal"
+        priority_customers.append({
+            "customer_id": str(customer.id),
+            "name": customer.name,
+            "stage": customer.stage,
+            "priority_score": score,
+            "priority": priority,
+            "reasons": reasons,
+            "last_contact_at": last_contact_at.isoformat() if last_contact_at else None,
+            "days_since_contact": contact_age_days,
+            "overdue_task_count": overdue_count,
+        })
+    priority_customers.sort(
+        key=lambda item: (item["priority_score"], item["days_since_contact"]),
+        reverse=True,
+    )
+
     return {
         "generated_at": now_utc.isoformat(),
         "timezone": org_tz.key,
@@ -167,10 +225,13 @@ def task_overview(
         "overdue_tasks": overdue[:limit],
         "due_today_tasks": due_today[:limit],
         "stale_customers": stale_customers[:limit],
+        "priority_customers": priority_customers[:limit],
         "limitations": [
             "逾期状态由当前时间与任务截止时间实时计算，不会修改任务状态。",
             "失联判断基于已记录的互动时间；没有互动记录时使用客户创建时间作为保守代理。",
             "默认失联阈值为 3 天，可通过 stale_days 调整；该阈值尚非经销商正式 SLA。",
+            "客户优先级分数是透明的运营规则分，不是成交概率或经过训练的预测模型。",
+            "优先级规则仅使用销售阶段、沟通间隔、车型/预算/购车时间字段缺失和逾期任务数量。",
             "当前接口提供工作台数据，不主动发送微信或短信通知。",
         ],
     }
