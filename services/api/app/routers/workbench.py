@@ -1,4 +1,5 @@
 from datetime import datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import func, select
@@ -17,7 +18,9 @@ def get_workbench_summary(
     db: Session = Depends(get_db),
 ) -> dict:
     now = datetime.now(timezone.utc)
-    today_start = datetime.combine(now.date(), time.min, tzinfo=timezone.utc)
+    business_timezone = ZoneInfo(principal.organization.timezone_name)
+    local_now = now.astimezone(business_timezone)
+    today_start = datetime.combine(local_now.date(), time.min, tzinfo=business_timezone)
     tomorrow_start = today_start + timedelta(days=1)
 
     customer_scope = [Customer.organization_id == principal.organization.id]
@@ -104,7 +107,7 @@ def get_workbench_summary(
 
     return {
         "generated_at": now.isoformat(),
-        "timezone": "UTC",
+        "timezone": principal.organization.timezone_name,
         "customer_count": total_customers,
         "customers_by_stage": customers_by_stage,
         "open_task_count": open_tasks,
