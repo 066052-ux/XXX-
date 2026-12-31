@@ -9,7 +9,7 @@ from app.routers.workbench import router as workbench_router
 from app.routers.wecom import router as wecom_router
 from app.routers.product_knowledge import router as product_knowledge_router
 
-app = FastAPI(title=settings.app_name, version="0.7.3")
+app = FastAPI(title=settings.app_name, version="0.8.0")
 app.include_router(auth_router, prefix=settings.api_prefix)
 app.include_router(customers_router, prefix=settings.api_prefix)
 app.include_router(interactions_router, prefix=settings.api_prefix)
