@@ -651,3 +651,80 @@ def test_terminal_stage_does_not_generate_followup(crm):
     db = next(session_generator)
     assert db.query(FollowUpTask).filter_by(customer_id=ids["customer"]).count() == 0
     session_generator.close()
+
+
+def test_task_overview_reports_overdue_due_today_and_stale_customers(crm):
+    client, ids = crm
+    session_generator = app.dependency_overrides[get_db]()
+    db = next(session_generator)
+    customer = db.get(Customer, ids["customer"])
+    customer.created_at = datetime.now(timezone.utc) - timedelta(days=5)
+    db.add_all([
+        FollowUpTask(
+            organization_id=ids["org"], customer_id=ids["customer"],
+            assignee_user_id=ids["sales"], created_by_user_id=ids["sales"],
+            title="已逾期回访", due_at=datetime.now(timezone.utc) - timedelta(hours=2),
+            status="open", priority="high",
+        ),
+        FollowUpTask(
+            organization_id=ids["org"], customer_id=ids["customer"],
+            assignee_user_id=ids["sales"], created_by_user_id=ids["sales"],
+            title="今日试驾确认", due_at=datetime.now(timezone.utc) + timedelta(hours=2),
+            status="in_progress", priority="normal",
+        ),
+    ])
+    db.commit()
+    session_generator.close()
+
+    response = client.get(
+        "/api/v1/tasks/overview",
+        headers=auth(ids["sales"], ids["org"]),
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["overdue_count"] == 1
+    assert result["due_today_count"] == 1
+    assert result["stale_customer_count"] == 1
+    assert result["overdue_tasks"][0]["title"] == "已逾期回访"
+    assert result["due_today_tasks"][0]["title"] == "今日试驾确认"
+    assert result["stale_customers"][0]["customer_id"] == str(ids["customer"])
+    assert result["stale_days_threshold"] == 3
+    assert any("不会修改任务状态" in item for item in result["limitations"])
+
+
+def test_task_overview_respects_sales_customer_and_tenant_scope(crm):
+    client, ids = crm
+    session_generator = app.dependency_overrides[get_db]()
+    db = next(session_generator)
+    db.add_all([
+        FollowUpTask(
+            organization_id=ids["org"], customer_id=ids["manager_customer"],
+            assignee_user_id=ids["manager"], created_by_user_id=ids["manager"],
+            title="经理客户任务", due_at=datetime.now(timezone.utc) - timedelta(hours=1),
+            status="open", priority="high",
+        ),
+        FollowUpTask(
+            organization_id=ids["foreign_org"], customer_id=ids["foreign_customer"],
+            assignee_user_id=ids["foreign_user"], created_by_user_id=ids["foreign_user"],
+            title="其他组织任务", due_at=datetime.now(timezone.utc) - timedelta(hours=1),
+            status="open", priority="high",
+        ),
+    ])
+    db.commit()
+    session_generator.close()
+
+    sales_response = client.get(
+        "/api/v1/tasks/overview",
+        headers=auth(ids["sales"], ids["org"]),
+    )
+    assert sales_response.status_code == 200, sales_response.text
+    assert all(item["title"] != "经理客户任务" for item in sales_response.json()["overdue_tasks"])
+
+    manager_response = client.get(
+        "/api/v1/tasks/overview",
+        headers=auth(ids["manager"], ids["org"]),
+    )
+    assert manager_response.status_code == 200, manager_response.text
+    titles = {item["title"] for item in manager_response.json()["overdue_tasks"]}
+    assert "经理客户任务" in titles
+    assert "其他组织任务" not in titles
