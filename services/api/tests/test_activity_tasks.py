@@ -595,3 +595,56 @@ def test_customer_update_cannot_bypass_stage_transition_endpoint(crm):
     )
     assert response.status_code == 409
     assert "dedicated customer stage transition endpoint" in response.json()["detail"]
+
+
+def test_stage_change_generates_followup_for_customer_owner(crm):
+    client, ids = crm
+    response = client.post(
+        f"/api/v1/customers/{ids['customer']}/stage",
+        headers=auth(ids["sales"], ids["org"]), json={"stage": "contacted"},
+    )
+    assert response.status_code == 200, response.text
+    session_generator = app.dependency_overrides[get_db]()
+    db = next(session_generator)
+    tasks = db.query(FollowUpTask).filter_by(customer_id=ids["customer"]).all()
+    assert len(tasks) == 1
+    assert tasks[0].assignee_user_id == ids["sales"]
+    assert tasks[0].title == "尊界销售自动跟进：首次需求确认"
+    assert tasks[0].status == "open"
+    assert tasks[0].due_at <= datetime.now(timezone.utc) + timedelta(hours=24, minutes=1)
+    session_generator.close()
+
+
+def test_stage_reentry_does_not_duplicate_open_followup(crm):
+    client, ids = crm
+    headers = auth(ids["sales"], ids["org"])
+    for stage in ("contacted", "new", "contacted"):
+        response = client.post(
+            f"/api/v1/customers/{ids['customer']}/stage",
+            headers=headers, json={"stage": stage},
+        )
+        assert response.status_code == 200, response.text
+    session_generator = app.dependency_overrides[get_db]()
+    db = next(session_generator)
+    tasks = db.query(FollowUpTask).filter_by(customer_id=ids["customer"]).all()
+    assert len(tasks) == 1
+    session_generator.close()
+
+
+def test_terminal_stage_does_not_generate_followup(crm):
+    client, ids = crm
+    session_generator = app.dependency_overrides[get_db]()
+    db = next(session_generator)
+    customer = db.get(Customer, ids["customer"])
+    customer.stage = "qualified"
+    db.commit()
+    session_generator.close()
+    response = client.post(
+        f"/api/v1/customers/{ids['customer']}/stage",
+        headers=auth(ids["sales"], ids["org"]), json={"stage": "lost"},
+    )
+    assert response.status_code == 200, response.text
+    session_generator = app.dependency_overrides[get_db]()
+    db = next(session_generator)
+    assert db.query(FollowUpTask).filter_by(customer_id=ids["customer"]).count() == 0
+    session_generator.close()
