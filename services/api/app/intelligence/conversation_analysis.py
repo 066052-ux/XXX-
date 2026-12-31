@@ -22,7 +22,9 @@ OBJECTIONS: dict[str, tuple[str, ...]] = {
 }
 
 
-def analyze_conversation(customer_id: str, channel: str, text: str) -> dict[str, Any]:
+def analyze_conversation(
+    customer_id: str, channel: str, text: str, *, stage: str = "new", preferred_model: str | None = None
+) -> dict[str, Any]:
     normalized = re.sub(r"\s+", " ", text).strip()
     # Sanitize the complete input before matching or slicing evidence excerpts.
     normalized = re.sub(r"(?<!\d)1[3-9]\d{9}(?!\d)", "[手机号已脱敏]", normalized)
@@ -59,6 +61,19 @@ def analyze_conversation(customer_id: str, channel: str, text: str) -> dict[str,
     if "decision" not in {item["category"] for item in evidence}:
         unknowns.append("决策人及决策流程尚未明确。")
 
+
+    stage_actions = {
+        "new": ("完成首次需求探索，确认客户关注的尊界车型、用车场景和购车时间。", "感谢您关注尊界。想先了解一下，您主要考虑哪类用车场景？我可以按您的实际需求整理相关车型信息。"),
+        "contacted": ("补齐车型、预算和购车时间等关键信息。", "结合刚才沟通的内容，我想再确认一下您重点关注的车型、预算范围和计划购车时间，方便我把信息整理得更准确。"),
+        "qualified": ("核实核心需求与决策条件，推动安排试驾。", "根据目前沟通，下一步可以围绕您的核心用车需求进一步核对车型信息。如果您方便，我们也可以先沟通试驾安排。"),
+        "test_drive": ("回访试驾体验，记录满意点、异议和下一步决策时间。", "想跟您回访一下此前的试驾体验：哪些地方符合预期，还有哪些细节希望进一步了解？我根据您的反馈逐项核实。"),
+        "quoted": ("确认客户对报价构成的理解，收集具体疑问并核实有效报价。", "想确认一下此前提供的信息是否清楚，您对价格构成、车型配置或其他部分还有哪些具体疑问？我核实后再给您准确答复。"),
+        "negotiating": ("识别尚未解决的决策障碍、共同决策人及下一次沟通节点。", "为了更有效地协助您做决定，想了解目前还有哪些关键问题需要解决，是否需要我补充资料或与其他决策人一起沟通？"),
+        "won": ("按门店交付与售后流程做好客户服务衔接。", "感谢您的信任。后续我会按门店已确认的流程协助您跟进相关事项。"),
+        "lost": ("尊重客户当前决定，按规范记录原因；未经许可不进行持续营销触达。", "感谢您此前的沟通与反馈。尊重您的决定，如后续有需要，欢迎随时联系我。"),
+    }
+    recommended_next_step, stage_reply = stage_actions.get(stage, stage_actions["new"])
+
     if objections:
         reply = "理解您目前对" + "、".join(objections) + "的顾虑。为了避免给您不准确的信息，我先把您最关注的点确认清楚，再结合官方产品资料和门店实际情况逐项说明。您目前最希望先解决哪一个问题？"
     elif evidence:
@@ -66,8 +81,15 @@ def analyze_conversation(customer_id: str, channel: str, text: str) -> dict[str,
     else:
         reply = "感谢您沟通。为了更准确地了解您的需求，方便说一下您这次重点关注车型、用车场景，还是购车时间安排吗？我再按您的关注点整理信息。"
 
+    if not objections:
+        reply = stage_reply
+    if preferred_model:
+        reply = reply.replace("尊界。", f"尊界{preferred_model}。")
+
     return {
         "customer_id": customer_id,
+        "customer_stage": stage,
+        "recommended_next_step": recommended_next_step,
         "channel": channel,
         "evidence": evidence,
         "objections": objections,
@@ -82,5 +104,6 @@ def analyze_conversation(customer_id: str, channel: str, text: str) -> dict[str,
             "仅把原文中明确出现的词句标记为证据，不推断客户身份、支付能力或成交意愿。",
             "回复草稿不包含未经核实的价格、配置、库存、金融政策或交付承诺。",
             "本次分析不保存原始沟通文本、不创建互动记录、不自动发送微信消息。",
+            "阶段化动作来自固定规则；意向车型仅取自 CRM 已记录字段，不代表已核实具体版本或配置。",
         ],
     }
