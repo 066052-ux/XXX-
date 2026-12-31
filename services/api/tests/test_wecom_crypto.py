@@ -35,3 +35,34 @@ def test_signature_and_aes_payload_roundtrip():
 
 def test_signature_rejects_tampering():
     assert not verify_signature("token", "1", "nonce", "cipher", "wrong")
+
+
+def test_parse_enterprise_customer_contact_callback_formats():
+    app_callback = """<xml>
+      <ToUserName>wx-corp</ToUserName>
+      <FromUserName>sys</FromUserName>
+      <CreateTime>1700000000</CreateTime>
+      <MsgType>event</MsgType>
+      <Event>change_external_contact</Event>
+      <ChangeType>add_external_contact</ChangeType>
+      <UserID>sales-user</UserID>
+      <ExternalUserID>external-user</ExternalUserID>
+      <State>zunjie-showroom</State>
+    </xml>"""
+    suite_callback = """<xml>
+      <SuiteId>suite-id</SuiteId>
+      <AuthCorpId>wx-corp</AuthCorpId>
+      <InfoType>change_external_contact</InfoType>
+      <TimeStamp>1700000000</TimeStamp>
+      <ChangeType>edit_external_contact</ChangeType>
+      <UserID>sales-user</UserID>
+      <ExternalUserID>external-user</ExternalUserID>
+    </xml>"""
+
+    app_event = parse_xml_message(app_callback)
+    suite_event = parse_xml_message(suite_callback)
+    assert app_event["ToUserName"] == "wx-corp"
+    assert app_event["Event"] == "change_external_contact"
+    assert suite_event["AuthCorpId"] == "wx-corp"
+    assert suite_event["InfoType"] == "change_external_contact"
+    assert suite_event["ChangeType"] == "edit_external_contact"
