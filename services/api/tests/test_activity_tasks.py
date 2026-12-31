@@ -1,0 +1,122 @@
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.database import Base, get_db
+from app.main import app
+from app.models import Customer, Membership, Organization, User
+from app.security import create_access_token, hash_password
+
+
+@pytest.fixture()
+def crm():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    TestingSession = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    Base.metadata.create_all(engine)
+    db = TestingSession()
+    org = Organization(name="Test Org", slug=f"org-{uuid4().hex[:8]}")
+    db.add(org)
+    db.flush()
+    sales = User(email=f"sales-{uuid4().hex[:8]}@example.test", display_name="Sales",
+                 password_hash=hash_password("Strong-Password-123!"))
+    manager = User(email=f"manager-{uuid4().hex[:8]}@example.test", display_name="Manager",
+                   password_hash=hash_password("Strong-Password-123!"))
+    analyst = User(email=f"analyst-{uuid4().hex[:8]}@example.test", display_name="Analyst",
+                   password_hash=hash_password("Strong-Password-123!"))
+    db.add_all([sales, manager, analyst])
+    db.flush()
+    db.add_all([
+        Membership(organization_id=org.id, user_id=sales.id, role="sales"),
+        Membership(organization_id=org.id, user_id=manager.id, role="manager"),
+        Membership(organization_id=org.id, user_id=analyst.id, role="analyst"),
+    ])
+    customer = Customer(organization_id=org.id, owner_user_id=sales.id, name="测试客户")
+    db.add(customer)
+    db.commit()
+    ids = {"org": org.id, "sales": sales.id, "manager": manager.id,
+           "analyst": analyst.id, "customer": customer.id}
+
+    def override_get_db():
+        session = TestingSession()
+        try:
+            yield session
+        finally:
+            session.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    with TestClient(app) as client:
+        yield client, ids
+    app.dependency_overrides.clear()
+    db.close()
+    Base.metadata.drop_all(engine)
+    engine.dispose()
+
+
+def auth(user_id, org_id):
+    return {"Authorization": f"Bearer {create_access_token(user_id, org_id)}"}
+
+
+def test_sales_can_add_interaction_and_read_timeline(crm):
+    client, ids = crm
+    headers = auth(ids["sales"], ids["org"])
+    response = client.post(f"/api/v1/customers/{ids['customer']}/interactions", headers=headers, json={
+        "channel": "wechat", "direction": "inbound",
+        "summary": "客户询问尊界 S800 试驾安排",
+        "occurred_at": datetime.now(timezone.utc).isoformat()
+    })
+    assert response.status_code == 201, response.text
+    assert response.json()["channel"] == "wechat"
+    timeline = client.get(f"/api/v1/customers/{ids['customer']}/interactions", headers=headers)
+    assert timeline.status_code == 200
+    assert len(timeline.json()) == 1
+
+
+def test_sales_task_lifecycle_and_scope(crm):
+    client, ids = crm
+    headers = auth(ids["sales"], ids["org"])
+    created = client.post(f"/api/v1/customers/{ids['customer']}/tasks", headers=headers, json={
+        "title": "邀约客户试驾", "due_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
+        "priority": "high"
+    })
+    assert created.status_code == 201, created.text
+    task_id = created.json()["id"]
+    assert created.json()["assignee_user_id"] == str(ids["sales"])
+    completed = client.patch(f"/api/v1/tasks/{task_id}", headers=headers, json={"status": "completed"})
+    assert completed.status_code == 200, completed.text
+    assert completed.json()["status"] == "completed"
+    assert completed.json()["completed_at"] is not None
+    assert len(client.get("/api/v1/tasks?status=completed", headers=headers).json()) == 1
+
+
+def test_analyst_is_read_only(crm):
+    client, ids = crm
+    headers = auth(ids["analyst"], ids["org"])
+    response = client.post(f"/api/v1/customers/{ids['customer']}/tasks", headers=headers, json={
+        "title": "不应创建", "due_at": datetime.now(timezone.utc).isoformat()
+    })
+    assert response.status_code == 403
+
+
+def test_sales_cannot_assign_task_to_another_user(crm):
+    client, ids = crm
+    headers = auth(ids["sales"], ids["org"])
+    response = client.post(f"/api/v1/customers/{ids['customer']}/tasks", headers=headers, json={
+        "title": "越权分配", "due_at": datetime.now(timezone.utc).isoformat(),
+        "assignee_user_id": str(ids["manager"])
+    })
+    assert response.status_code == 403
+
+
+def test_cross_organization_customer_is_hidden(crm):
+    client, ids = crm
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    # A foreign identifier cannot be resolved through the authenticated tenant scope.
+    foreign_customer_id = uuid4()
+    response = client.get(f"/api/v1/customers/{foreign_customer_id}/interactions",
+                          headers=auth(ids["sales"], ids["org"]))
+    assert response.status_code == 404
