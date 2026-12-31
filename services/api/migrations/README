@@ -1,0 +1,10 @@
+# Database migrations
+
+Run from services/api:
+
+```bash
+alembic upgrade head
+alembic downgrade -1
+```
+
+Do not use SQLAlchemy metadata.create_all() in production. Every schema change must be represented by a reviewed Alembic revision.
