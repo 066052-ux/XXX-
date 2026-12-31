@@ -148,3 +148,20 @@ class WeComCallbackEvent(Base):
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     processing_status: Mapped[str] = mapped_column(String(24), default="received", nullable=False)
     processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class WeComContactLink(Base):
+    __tablename__ = "wecom_contact_links"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "external_user_id_hash", name="uq_wecom_contact_org_external_hash"),
+        Index("ix_wecom_contact_links_org_customer", "organization_id", "customer_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=new_id)
+    organization_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False)
+    external_user_id_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    external_user_id_ciphertext: Mapped[str] = mapped_column(Text, nullable=False)
+    customer_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("customers.id", ondelete="CASCADE"), nullable=False)
+    linked_by_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
