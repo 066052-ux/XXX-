@@ -1,0 +1,111 @@
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.audit import write_audit
+from app.database import get_db
+from app.dependencies import Principal, get_current_principal
+from app.models import Customer
+from app.schemas import CustomerCreate, CustomerResponse, CustomerUpdate
+
+router = APIRouter(prefix="/customers", tags=["customers"])
+MANAGEMENT_ROLES = {"owner", "admin", "manager", "analyst"}
+
+
+def customer_scope(principal: Principal):
+    conditions = [Customer.organization_id == principal.organization.id]
+    if principal.role == "sales":
+        conditions.append(Customer.owner_user_id == principal.user.id)
+    return conditions
+
+
+@router.post("", response_model=CustomerResponse, status_code=status.HTTP_201_CREATED)
+def create_customer(
+    payload: CustomerCreate,
+    principal: Principal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+) -> Customer:
+    customer = Customer(
+        organization_id=principal.organization.id,
+        owner_user_id=principal.user.id,
+        **payload.model_dump(),
+    )
+    db.add(customer)
+    db.flush()
+    write_audit(
+        db,
+        organization_id=principal.organization.id,
+        actor_user_id=principal.user.id,
+        action="customer.created",
+        resource_type="customer",
+        resource_id=str(customer.id),
+        changes={"stage": customer.stage},
+    )
+    db.commit()
+    db.refresh(customer)
+    return customer
+
+
+@router.get("", response_model=list[CustomerResponse])
+def list_customers(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    principal: Principal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+) -> list[Customer]:
+    statement = (
+        select(Customer)
+        .where(*customer_scope(principal))
+        .order_by(Customer.created_at.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    return list(db.scalars(statement).all())
+
+
+@router.get("/{customer_id}", response_model=CustomerResponse)
+def get_customer(
+    customer_id: UUID,
+    principal: Principal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+) -> Customer:
+    customer = db.scalar(
+        select(Customer).where(Customer.id == customer_id, *customer_scope(principal))
+    )
+    if customer is None:
+        raise HTTPException(status_code=404, detail="Customer not found")
+    return customer
+
+
+@router.patch("/{customer_id}", response_model=CustomerResponse)
+def update_customer(
+    customer_id: UUID,
+    payload: CustomerUpdate,
+    principal: Principal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+) -> Customer:
+    if principal.role == "analyst":
+        raise HTTPException(status_code=403, detail="Read-only role")
+    customer = db.scalar(
+        select(Customer).where(Customer.id == customer_id, *customer_scope(principal))
+    )
+    if customer is None:
+        raise HTTPException(status_code=404, detail="Customer not found")
+
+    changes = payload.model_dump(exclude_unset=True)
+    for key, value in changes.items():
+        setattr(customer, key, value)
+    write_audit(
+        db,
+        organization_id=principal.organization.id,
+        actor_user_id=principal.user.id,
+        action="customer.updated",
+        resource_type="customer",
+        resource_id=str(customer.id),
+        changes=changes,
+    )
+    db.commit()
+    db.refresh(customer)
+    return customer
