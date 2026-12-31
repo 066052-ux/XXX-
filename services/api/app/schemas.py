@@ -169,6 +169,8 @@ class ConversationEvidence(BaseModel):
 
 class ConversationAnalysisResponse(BaseModel):
     customer_id: UUID
+    customer_stage: CustomerStage
+    recommended_next_step: str
     channel: str
     evidence: list[ConversationEvidence]
     objections: list[str]
