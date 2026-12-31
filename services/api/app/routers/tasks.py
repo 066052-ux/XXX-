@@ -71,7 +71,9 @@ def list_tasks(status_filter: str | None = Query(default=None, alias="status",
                offset: int = Query(default=0, ge=0),
                principal: Principal = Depends(get_current_principal),
                db: Session = Depends(get_db)) -> list[FollowUpTask]:
-    statement = select(FollowUpTask).where(*visible_task_filter(principal))
+    statement = select(FollowUpTask).join(Customer, Customer.id == FollowUpTask.customer_id).where(*visible_task_filter(principal))
+    if principal.role == "sales":
+        statement = statement.where(Customer.owner_user_id == principal.user.id)
     if status_filter:
         statement = statement.where(FollowUpTask.status == status_filter)
     if due_before:
