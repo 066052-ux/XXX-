@@ -54,6 +54,43 @@ def list_product_knowledge(
     ).all())
 
 
+@router.get("/compare")
+def compare_product_knowledge(
+    model_name: str = Query(min_length=1, max_length=120),
+    principal: Principal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+):
+    now = datetime.now(timezone.utc)
+    entries = list(db.scalars(
+        select(ProductKnowledgeEntry).where(
+            ProductKnowledgeEntry.organization_id == principal.organization.id,
+            ProductKnowledgeEntry.model_name == model_name,
+            ProductKnowledgeEntry.verification_status == "verified",
+            or_(ProductKnowledgeEntry.valid_until.is_(None), ProductKnowledgeEntry.valid_until > now),
+        ).order_by(ProductKnowledgeEntry.version_name, ProductKnowledgeEntry.category, ProductKnowledgeEntry.fact_key)
+    ).all())
+    versions: dict[str, list[dict]] = {}
+    for entry in entries:
+        version = entry.version_name or "未指定版本"
+        versions.setdefault(version, []).append({
+            "category": entry.category,
+            "fact_key": entry.fact_key,
+            "fact_value": entry.fact_value,
+            "source_url": entry.source_url,
+            "source_title": entry.source_title,
+            "verified_at": entry.verified_at,
+        })
+    return {
+        "brand": "尊界",
+        "model_name": model_name,
+        "versions": [
+            {"version_name": version, "facts": facts}
+            for version, facts in versions.items()
+        ],
+        "comparison_note": "仅展示本组织已人工核验且未过期的知识条目；缺失字段不代表车型不具备该配置。",
+    }
+
+
 @router.post("", response_model=ProductKnowledgeResponse, status_code=status.HTTP_201_CREATED)
 def create_product_knowledge(
     payload: ProductKnowledgeCreate,
