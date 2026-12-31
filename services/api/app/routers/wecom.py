@@ -19,8 +19,8 @@ from app.integrations.wecom_crypto import (
     verify_signature,
 )
 from app.dependencies import Principal, get_current_principal
-from app.integrations.wecom_schemas import WeComEventResponse, WeComLinkRequest, WeComLinkResponse
-from app.models import Customer, Organization, WeComCallbackEvent, WeComContactLink
+from app.integrations.wecom_schemas import (\n    WeComEventResponse, WeComLinkRequest, WeComLinkResponse,\n    WeComProcessEventRequest, WeComProcessEventResponse,\n)
+from app.models import Customer, FollowUpTask, Interaction, Organization, WeComCallbackEvent, WeComContactLink
 
 router = APIRouter(prefix="/integrations/wecom", tags=["WeCom integration"])
 
@@ -220,3 +220,112 @@ def link_event_to_customer(
     )
     db.commit()
     return WeComLinkResponse(event_id=event.id, customer_id=customer.id, linked=True)
+
+
+@router.post("/events/{event_id}/create-follow-up", response_model=WeComProcessEventResponse)
+def create_follow_up_from_event(
+    event_id: UUID,
+    payload: WeComProcessEventRequest,
+    principal: Principal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+) -> WeComProcessEventResponse:
+    if principal.role == "analyst":
+        raise HTTPException(status_code=403, detail="Read-only role")
+    if payload.priority not in {"low", "normal", "high", "urgent"}:
+        raise HTTPException(status_code=422, detail="Invalid task priority")
+    if payload.due_at.tzinfo is None or payload.due_at.utcoffset() is None:
+        raise HTTPException(status_code=422, detail="due_at must include timezone")
+
+    event = db.scalar(
+        select(WeComCallbackEvent).where(
+            WeComCallbackEvent.id == event_id,
+            WeComCallbackEvent.organization_id == principal.organization.id,
+        )
+    )
+    if event is None:
+        raise HTTPException(status_code=404, detail="WeCom event not found")
+    if event.processing_status == "processed":
+        raise HTTPException(status_code=409, detail="WeCom event has already been processed")
+    if event.processing_status != "linked" or not event.external_user_id_ciphertext:
+        raise HTTPException(status_code=409, detail="Link this WeCom event to a CRM customer first")
+
+    try:
+        external_user_id = Fernet(settings.wecom_event_encryption_key.encode()).decrypt(
+            event.external_user_id_ciphertext.encode()
+        ).decode()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Unable to decrypt WeCom contact identifier") from exc
+
+    external_hash = hashlib.sha256(external_user_id.encode()).hexdigest()
+    link = db.scalar(
+        select(WeComContactLink).where(
+            WeComContactLink.organization_id == principal.organization.id,
+            WeComContactLink.external_user_id_hash == external_hash,
+        )
+    )
+    if link is None:
+        raise HTTPException(status_code=409, detail="WeCom contact link is missing")
+
+    customer = db.scalar(
+        select(Customer).where(
+            Customer.id == link.customer_id,
+            Customer.organization_id == principal.organization.id,
+        )
+    )
+    if customer is None:
+        raise HTTPException(status_code=404, detail="CRM customer not found")
+    if principal.role == "sales" and customer.owner_user_id != principal.user.id:
+        raise HTTPException(status_code=404, detail="CRM customer not found")
+
+    interaction = Interaction(
+        organization_id=principal.organization.id,
+        customer_id=customer.id,
+        owner_user_id=customer.owner_user_id,
+        created_by_user_id=principal.user.id,
+        channel="wechat",
+        direction="internal",
+        summary=(
+            f"企业微信客户联系事件：{event.event_type}"
+            + (f" / {event.change_type}" if event.change_type else "")
+            + "。本记录仅表示平台事件，不代表已获取聊天正文或客户购买意向。"
+        ),
+        occurred_at=event.received_at,
+        external_event_id=f"wecom:{event.event_hash}",
+    )
+    task = FollowUpTask(
+        organization_id=principal.organization.id,
+        customer_id=customer.id,
+        assignee_user_id=customer.owner_user_id,
+        created_by_user_id=principal.user.id,
+        title=payload.task_title,
+        description=payload.task_description,
+        due_at=payload.due_at,
+        priority=payload.priority,
+        status="open",
+    )
+    event.processing_status = "processed"
+    event.processed_at = datetime.now(timezone.utc)
+    db.add_all([interaction, task])
+    db.flush()
+    write_audit(
+        db,
+        organization_id=principal.organization.id,
+        actor_user_id=principal.user.id,
+        action="wecom.event_converted_to_follow_up",
+        resource_type="wecom_callback_event",
+        resource_id=str(event.id),
+        changes={
+            "customer_id": str(customer.id),
+            "interaction_id": str(interaction.id),
+            "task_id": str(task.id),
+            "assignee_user_id": str(customer.owner_user_id),
+        },
+    )
+    db.commit()
+    return WeComProcessEventResponse(
+        event_id=event.id,
+        interaction_id=interaction.id,
+        task_id=task.id,
+        customer_id=customer.id,
+        status="processed",
+    )
