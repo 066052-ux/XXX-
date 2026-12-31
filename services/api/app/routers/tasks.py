@@ -237,6 +237,68 @@ def task_overview(
     }
 
 
+
+
+@router.get("/tasks/daily-plan")
+def daily_sales_plan(
+    stale_days: int = Query(default=3, ge=1, le=30),
+    limit: int = Query(default=20, ge=1, le=100),
+    principal: Principal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Build a read-only daily sales action list from scoped CRM evidence."""
+    overview = task_overview(
+        stale_days=stale_days,
+        limit=limit,
+        principal=principal,
+        db=db,
+    )
+    stage_actions = {
+        "new": "完成首次联系，确认客户是否方便沟通及购车初衷。",
+        "contacted": "补齐车型、预算和购车时间，确认是否进入有效意向。",
+        "qualified": "核实核心需求与决策条件，提出试驾安排。",
+        "test_drive": "回访试驾体验，记录满意点、异议和下一步决策时间。",
+        "quoted": "确认客户是否理解报价构成，收集价格与配置方面的具体疑问。",
+        "negotiating": "确认尚未解决的决策障碍、参与决策人员及下一次沟通节点。",
+    }
+    focus_customers = []
+    for item in overview["priority_customers"]:
+        focus_customers.append({
+            **item,
+            "recommended_action": stage_actions.get(
+                item["stage"],
+                "核实客户当前购车计划，并确认是否仍需继续跟进。",
+            ),
+            "action_basis": item["reasons"],
+        })
+
+    task_items = [
+        {**item, "urgency": "overdue", "recommended_action": "优先处理逾期任务，并在完成后记录真实沟通结果。"}
+        for item in overview["overdue_tasks"]
+    ] + [
+        {**item, "urgency": "due_today", "recommended_action": "按计划完成今日跟进，并更新客户时间线。"}
+        for item in overview["due_today_tasks"]
+    ]
+    task_items.sort(key=lambda item: (0 if item["urgency"] == "overdue" else 1, item["due_at"]))
+
+    return {
+        "generated_at": overview["generated_at"],
+        "timezone": overview["timezone"],
+        "task_count": len(task_items),
+        "overdue_task_count": overview["overdue_count"],
+        "due_today_task_count": overview["due_today_count"],
+        "customer_focus_count": len(focus_customers),
+        "task_items": task_items,
+        "customer_focus": focus_customers,
+        "limitations": [
+            "这是只读销售工作清单，不会自动创建、分配、完成任务或发送消息。",
+            "客户排序沿用可解释的 CRM 运营规则分，不代表成交概率。",
+            "跟进建议按客户当前阶段生成，销售应以客户明确表达和最新事实为准。",
+            "数据范围遵循当前用户的组织与销售负责人权限。",
+        ],
+    }
+
+
 @router.get("/tasks", response_model=list[TaskResponse])
 def list_tasks(status_filter: str | None = Query(default=None, alias="status",
                  pattern="^(open|in_progress|completed|cancelled)$"),
