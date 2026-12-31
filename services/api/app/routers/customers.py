@@ -9,6 +9,7 @@ from app.database import get_db
 from app.dependencies import Principal, get_current_principal
 from app.models import Customer, Interaction, WeComContactProfile
 from app.intelligence.customer_intelligence import build_customer_intelligence
+from app.intelligence.conversation_analysis import analyze_conversation
 from app.schemas import CustomerCreate, CustomerResponse, CustomerUpdate, CustomerIntelligenceResponse
 
 router = APIRouter(prefix="/customers", tags=["customers"])
@@ -138,3 +139,24 @@ def get_customer_intelligence(
         ).order_by(WeComContactProfile.synced_at.desc())
     )
     return build_customer_intelligence(customer, interactions, profile)
+
+
+@router.post("/{customer_id}/conversation-analysis", response_model=ConversationAnalysisResponse)
+def analyze_customer_conversation(
+    customer_id: UUID,
+    payload: ConversationAnalysisRequest,
+    principal: Principal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    customer = db.scalar(
+        select(Customer).where(Customer.id == customer_id, *customer_scope(principal))
+    )
+    if customer is None:
+        raise HTTPException(status_code=404, detail="Customer not found")
+
+    # Raw conversation text is processed in memory only; it is not persisted or logged.
+    return analyze_conversation(
+        customer_id=str(customer.id),
+        channel=payload.channel,
+        text=payload.conversation_text,
+    )
