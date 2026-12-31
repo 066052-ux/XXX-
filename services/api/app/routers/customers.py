@@ -11,7 +11,6 @@ from app.models import Customer
 from app.schemas import CustomerCreate, CustomerResponse, CustomerUpdate
 
 router = APIRouter(prefix="/customers", tags=["customers"])
-MANAGEMENT_ROLES = {"owner", "admin", "manager", "analyst"}
 
 
 def customer_scope(principal: Principal):
@@ -27,6 +26,8 @@ def create_customer(
     principal: Principal = Depends(get_current_principal),
     db: Session = Depends(get_db),
 ) -> Customer:
+    if principal.role == "analyst":
+        raise HTTPException(status_code=403, detail="Read-only role")
     customer = Customer(
         organization_id=principal.organization.id,
         owner_user_id=principal.user.id,
