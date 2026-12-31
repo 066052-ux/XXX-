@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.audit import write_audit
 from app.config import settings
 from app.database import get_db
+from app.integrations.wecom_client import WeComAPIError, WeComContactClient
 from app.integrations.wecom_crypto import (
     WeComPayloadError,
     decrypt_echo,
@@ -25,8 +26,9 @@ from app.integrations.wecom_schemas import (
     WeComLinkResponse,
     WeComProcessEventRequest,
     WeComProcessEventResponse,
+    WeComContactProfileResponse,
 )
-from app.models import Customer, FollowUpTask, Interaction, Organization, WeComCallbackEvent, WeComContactLink
+from app.models import Customer, FollowUpTask, Interaction, Organization, WeComCallbackEvent, WeComContactLink, WeComContactProfile
 
 router = APIRouter(prefix="/integrations/wecom", tags=["WeCom integration"])
 
@@ -335,4 +337,130 @@ def create_follow_up_from_event(
         task_id=task.id,
         customer_id=customer.id,
         status="processed",
+    )
+
+
+@router.post("/events/{event_id}/sync-profile", response_model=WeComContactProfileResponse)
+def sync_contact_profile(
+    event_id: UUID,
+    principal: Principal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+) -> WeComContactProfileResponse:
+    if not settings.wecom_contact_api_enabled:
+        raise HTTPException(status_code=503, detail="WeCom customer-contact API is not configured")
+    event = db.scalar(
+        select(WeComCallbackEvent).where(
+            WeComCallbackEvent.id == event_id,
+            WeComCallbackEvent.organization_id == principal.organization.id,
+        )
+    )
+    if event is None or not event.external_user_id_ciphertext:
+        raise HTTPException(status_code=404, detail="Linked WeCom contact event not found")
+    try:
+        external_user_id = Fernet(settings.wecom_event_encryption_key.encode()).decrypt(
+            event.external_user_id_ciphertext.encode()
+        ).decode()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Unable to decrypt WeCom contact identifier") from exc
+
+    external_hash = hashlib.sha256(external_user_id.encode()).hexdigest()
+    link = db.scalar(
+        select(WeComContactLink).where(
+            WeComContactLink.organization_id == principal.organization.id,
+            WeComContactLink.external_user_id_hash == external_hash,
+        )
+    )
+    if link is None:
+        raise HTTPException(status_code=409, detail="Link this WeCom contact to a CRM customer first")
+    customer = db.scalar(
+        select(Customer).where(
+            Customer.id == link.customer_id,
+            Customer.organization_id == principal.organization.id,
+        )
+    )
+    if customer is None:
+        raise HTTPException(status_code=404, detail="CRM customer not found")
+    if principal.role == "sales" and customer.owner_user_id != principal.user.id:
+        raise HTTPException(status_code=404, detail="CRM customer not found")
+    if principal.role == "analyst":
+        raise HTTPException(status_code=403, detail="Read-only role")
+
+    try:
+        data = WeComContactClient(settings.wecom_corp_id, settings.wecom_contact_secret).get_external_contact(
+            external_user_id
+        )
+    except (WeComAPIError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail="Unable to synchronize WeCom customer profile") from exc
+
+    contact = data["external_contact"]
+    follow_users = []
+    for item in data.get("follow_user", []):
+        if not isinstance(item, dict):
+            continue
+        tags = []
+        for tag in item.get("tags", []):
+            if isinstance(tag, dict):
+                tags.append({
+                    key: tag[key]
+                    for key in ("group_name", "tag_name", "tag_id", "type")
+                    if key in tag
+                })
+        follow_users.append({
+            key: item[key]
+            for key in ("userid", "remark", "description", "createtime", "add_way", "state")
+            if key in item
+        } | {"tags": tags})
+
+    profile = db.scalar(
+        select(WeComContactProfile).where(
+            WeComContactProfile.organization_id == principal.organization.id,
+            WeComContactProfile.external_user_id_hash == external_hash,
+        )
+    )
+    now = datetime.now(timezone.utc)
+    values = {
+        "customer_id": customer.id,
+        "display_name": contact.get("name"),
+        "position": contact.get("position"),
+        "company_name": contact.get("corp_name"),
+        "company_full_name": contact.get("corp_full_name"),
+        "contact_type": contact.get("type"),
+        "add_way": follow_users[0].get("add_way") if follow_users else None,
+        "state": follow_users[0].get("state") if follow_users else None,
+        "follow_users": follow_users,
+        "synced_at": now,
+    }
+    if profile is None:
+        profile = WeComContactProfile(
+            organization_id=principal.organization.id,
+            external_user_id_hash=external_hash,
+            **values,
+        )
+        db.add(profile)
+    else:
+        for key, value in values.items():
+            setattr(profile, key, value)
+
+    write_audit(
+        db,
+        organization_id=principal.organization.id,
+        actor_user_id=principal.user.id,
+        action="wecom.contact_profile_synced",
+        resource_type="wecom_contact_profile",
+        resource_id=str(profile.id) if profile.id else external_hash,
+        changes={"customer_id": str(customer.id), "external_user_hash": external_hash},
+    )
+    db.commit()
+    db.refresh(profile)
+    return WeComContactProfileResponse(
+        external_user_hash=profile.external_user_id_hash,
+        display_name=profile.display_name,
+        position=profile.position,
+        company_name=profile.company_name,
+        company_full_name=profile.company_full_name,
+        contact_type=profile.contact_type,
+        add_way=profile.add_way,
+        state=profile.state,
+        follow_users=profile.follow_users,
+        synced_at=profile.synced_at,
     )
