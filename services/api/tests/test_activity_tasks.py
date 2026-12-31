@@ -455,10 +455,10 @@ def test_conversation_analysis_redacts_personal_identifiers_from_evidence(crm):
         headers=headers,
         json={
             "conversation_text": (
-                "客户13800138000表示价格有点贵，"
-                "邮箱 buyer@example.com，证件号 11010519491231002X。"
-            )
-        },
+                "客户13800138000表示价格有点贵；"
+                "邮箱 buyer@example.com 并询问配置；"
+                "证件号 11010519491231002X 想预约试驾。"
+            ),        },
     )
     assert response.status_code == 200, response.text
     serialized = response.text
