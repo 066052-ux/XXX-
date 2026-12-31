@@ -371,3 +371,35 @@ def test_sales_can_sync_linked_wecom_contact_profile(crm, monkeypatch):
     assert stored.display_name == "客户展示名"
     assert "remark_mobiles" not in str(stored.follow_users)
     session_generator.close()
+
+
+def test_customer_intelligence_returns_facts_unknowns_and_safe_actions(crm):
+    client, ids = crm
+    response = client.get(
+        f"/api/v1/customers/{ids['customer']}/intelligence",
+        headers=auth(ids["sales"], ids["org"]),
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["analysis_mode"] == "deterministic_evidence_rules"
+    assert result["conversion_probability"] is None
+    assert any("意向车型" in item for item in result["unknowns"])
+    assert any("预算范围" in item for item in result["unknowns"])
+    assert any("购车时间" in item for item in result["unknowns"])
+    assert any("职业或企业职位推断支付能力" in item["reason"] for item in result["next_actions"])
+    assert any("不输出成交概率" in item for item in result["limitations"])
+
+
+def test_customer_intelligence_obeys_sales_and_tenant_scope(crm):
+    client, ids = crm
+    sales_headers = auth(ids["sales"], ids["org"])
+    hidden_team_customer = client.get(
+        f"/api/v1/customers/{ids['manager_customer']}/intelligence",
+        headers=sales_headers,
+    )
+    hidden_foreign_customer = client.get(
+        f"/api/v1/customers/{ids['foreign_customer']}/intelligence",
+        headers=sales_headers,
+    )
+    assert hidden_team_customer.status_code == 404
+    assert hidden_foreign_customer.status_code == 404
