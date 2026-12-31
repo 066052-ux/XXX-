@@ -468,3 +468,57 @@ def test_conversation_analysis_redacts_personal_identifiers_from_evidence(crm):
     assert "[手机号已脱敏]" in serialized
     assert "[邮箱已脱敏]" in serialized
     assert "[证件号已脱敏]" in serialized
+
+
+def test_product_knowledge_requires_review_before_sales_can_use_it(crm):
+    client, ids = crm
+    manager_headers = auth(ids["manager"], ids["org"])
+    sales_headers = auth(ids["sales"], ids["org"])
+    payload = {
+        "model_name": "S800",
+        "version_name": "待核验版本",
+        "category": "specification",
+        "fact_key": "wheelbase",
+        "fact_value": "示例待核验值",
+        "source_url": "https://hima.auto/",
+        "source_title": "尊界官方网站",
+        "source_type": "official",
+    }
+    created = client.post("/api/v1/product-knowledge", headers=manager_headers, json=payload)
+    assert created.status_code == 201, created.text
+    entry_id = created.json()["id"]
+    assert created.json()["verification_status"] == "pending"
+
+    # Pending facts must never be presented as usable product knowledge to sales.
+    assert client.get("/api/v1/product-knowledge", headers=sales_headers).json() == []
+
+    verified = client.post(
+        f"/api/v1/product-knowledge/{entry_id}/verify",
+        headers=manager_headers,
+    )
+    assert verified.status_code == 200, verified.text
+    assert verified.json()["verification_status"] == "verified"
+
+    visible = client.get("/api/v1/product-knowledge?model_name=S800", headers=sales_headers)
+    assert visible.status_code == 200
+    assert len(visible.json()) == 1
+    assert visible.json()[0]["fact_value"] == "示例待核验值"
+
+
+def test_product_knowledge_rejects_unapproved_official_domains_and_sales_writes(crm):
+    client, ids = crm
+    manager_headers = auth(ids["manager"], ids["org"])
+    sales_headers = auth(ids["sales"], ids["org"])
+    payload = {
+        "model_name": "S800",
+        "category": "price",
+        "fact_key": "retail_price",
+        "fact_value": "不应被接受的价格",
+        "source_url": "https://example.com/fake-price",
+        "source_title": "伪造来源",
+        "source_type": "official",
+    }
+    rejected = client.post("/api/v1/product-knowledge", headers=manager_headers, json=payload)
+    assert rejected.status_code == 422
+    forbidden = client.post("/api/v1/product-knowledge", headers=sales_headers, json=payload)
+    assert forbidden.status_code == 403
