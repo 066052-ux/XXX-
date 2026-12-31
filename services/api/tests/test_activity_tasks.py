@@ -125,3 +125,16 @@ def test_cross_organization_customer_is_hidden(crm):
     response = client.get(f"/api/v1/customers/{ids['foreign_customer']}/interactions",
                           headers=auth(ids["sales"], ids["org"]))
     assert response.status_code == 404
+
+
+def test_workbench_summary_is_scoped_and_returns_core_metrics(crm):
+    client, ids = crm
+    headers = auth(ids["sales"], ids["org"])
+    response = client.get("/api/v1/workbench/summary", headers=headers)
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["customer_count"] == 1
+    assert data["customers_by_stage"] == {"new": 1}
+    assert data["open_task_count"] == 0
+    assert data["overdue_task_count"] == 0
+    assert data["recent_interactions"] == []
