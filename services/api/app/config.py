@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     wecom_corp_id: str = ""
     wecom_organization_slug: str = ""
     wecom_event_encryption_key: str = ""
+    wecom_contact_secret: str = ""
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -32,6 +33,10 @@ class Settings(BaseSettings):
             self.wecom_organization_slug,
             self.wecom_event_encryption_key,
         ])
+
+    @property
+    def wecom_contact_api_enabled(self) -> bool:
+        return self.wecom_enabled and bool(self.wecom_contact_secret)
 
     @model_validator(mode="after")
     def validate_security_settings(self):
