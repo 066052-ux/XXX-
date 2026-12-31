@@ -403,3 +403,45 @@ def test_customer_intelligence_obeys_sales_and_tenant_scope(crm):
     )
     assert hidden_team_customer.status_code == 404
     assert hidden_foreign_customer.status_code == 404
+
+
+def test_conversation_analysis_extracts_explicit_objections_and_drafts_reply(crm):
+    client, ids = crm
+    response = client.post(
+        f"/api/v1/customers/{ids['customer']}/conversation-analysis",
+        headers=auth(ids["sales"], ids["org"]),
+        json={
+            "channel": "wechat",
+            "conversation_text": "客户说价格有点贵，想了解优惠和落地价，也想安排试驾。",
+        },
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert "价格顾虑" in result["objections"]
+    assert {item["category"] for item in result["evidence"]} >= {"price", "test_drive"}
+    assert result["persisted"] is False
+    assert "不准确的信息" in result["reply_draft"]
+    assert any("不保存原始沟通文本" in item for item in result["limitations"])
+
+
+def test_conversation_analysis_obeys_customer_scope_and_does_not_persist(crm):
+    client, ids = crm
+    headers = auth(ids["sales"], ids["org"])
+    hidden = client.post(
+        f"/api/v1/customers/{ids['manager_customer']}/conversation-analysis",
+        headers=headers,
+        json={"conversation_text": "客户想了解价格"},
+    )
+    assert hidden.status_code == 404
+    allowed = client.post(
+        f"/api/v1/customers/{ids['customer']}/conversation-analysis",
+        headers=headers,
+        json={"conversation_text": "客户想了解尊界车型"},
+    )
+    assert allowed.status_code == 200
+    timeline = client.get(
+        f"/api/v1/customers/{ids['customer']}/interactions",
+        headers=headers,
+    )
+    assert timeline.status_code == 200
+    assert timeline.json() == []
