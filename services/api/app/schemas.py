@@ -173,3 +173,39 @@ class ConversationAnalysisResponse(BaseModel):
     analysis_mode: str
     persisted: bool = False
     limitations: list[str]
+
+
+class ProductKnowledgeCreate(BaseModel):
+    model_name: str = Field(min_length=1, max_length=120)
+    version_name: str | None = Field(default=None, max_length=160)
+    category: str = Field(min_length=1, max_length=64)
+    fact_key: str = Field(min_length=1, max_length=120)
+    fact_value: str = Field(min_length=1, max_length=12000)
+    source_url: str = Field(min_length=12, max_length=1000)
+    source_title: str = Field(min_length=1, max_length=240)
+    source_type: Literal["official", "dealer", "other"] = "official"
+    valid_until: datetime | None = None
+    notes: str | None = None
+
+
+class ProductKnowledgeResponse(BaseModel):
+    id: UUID
+    brand: str
+    model_name: str
+    version_name: str | None
+    category: str
+    fact_key: str
+    fact_value: str
+    source_url: str
+    source_title: str
+    source_type: str
+    verification_status: str
+    verified_at: datetime | None
+    valid_until: datetime | None
+    created_at: datetime
+
+
+class ProductKnowledgeVerifyResponse(BaseModel):
+    id: UUID
+    verification_status: str
+    verified_at: datetime
