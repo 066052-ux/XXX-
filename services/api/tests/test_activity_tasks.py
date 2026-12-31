@@ -797,3 +797,104 @@ def test_daily_sales_plan_prioritizes_overdue_and_today_tasks_and_scopes_custome
     assert all(item["customer_id"] != str(ids["manager_customer"]) for item in result["customer_focus"])
     assert all(item["customer_id"] != str(ids["foreign_customer"]) for item in result["customer_focus"])
     assert any("只读" in item for item in result["limitations"])
+
+
+def test_follow_up_result_records_timeline_completes_task_and_creates_next_task(crm):
+    client, ids = crm
+    headers = auth(ids["sales"], ids["org"])
+    created = client.post(
+        f"/api/v1/customers/{ids['customer']}/tasks",
+        headers=headers,
+        json={
+            "title": "首次需求确认",
+            "due_at": (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat(),
+            "priority": "normal",
+        },
+    )
+    assert created.status_code == 201, created.text
+    task_id = created.json()["id"]
+
+    response = client.post(
+        f"/api/v1/customers/{ids['customer']}/follow-up-results",
+        headers=headers,
+        json={
+            "channel": "wechat",
+            "direction": "outbound",
+            "outcome": "interested",
+            "summary": "已联系客户，客户确认重点关注 S800 后排乘坐体验。",
+            "occurred_at": datetime.now(timezone.utc).isoformat(),
+            "task_id": task_id,
+            "next_stage": "contacted",
+            "next_task_title": "补齐预算与购车时间",
+            "next_task_due_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
+            "next_task_priority": "high",
+        },
+    )
+    assert response.status_code == 201, response.text
+    result = response.json()
+    assert result["outcome"] == "interested"
+    assert result["customer_stage"] == "contacted"
+    assert result["completed_task_id"] == task_id
+    assert result["next_task_id"]
+
+    timeline = client.get(
+        f"/api/v1/customers/{ids['customer']}/interactions",
+        headers=headers,
+    )
+    assert timeline.status_code == 200
+    assert len(timeline.json()) == 1
+    assert "S800" in timeline.json()[0]["summary"]
+
+    tasks = client.get("/api/v1/tasks", headers=headers).json()
+    assert len(tasks) == 1
+    assert tasks[0]["id"] == result["next_task_id"]
+    assert tasks[0]["title"] == "补齐预算与购车时间"
+    assert tasks[0]["priority"] == "high"
+
+
+def test_follow_up_result_rejects_invalid_stage_and_cross_customer_task(crm):
+    client, ids = crm
+    headers = auth(ids["sales"], ids["org"])
+    invalid_stage = client.post(
+        f"/api/v1/customers/{ids['customer']}/follow-up-results",
+        headers=headers,
+        json={
+            "channel": "wechat",
+            "direction": "outbound",
+            "outcome": "interested",
+            "summary": "客户有兴趣。",
+            "occurred_at": datetime.now(timezone.utc).isoformat(),
+            "next_stage": "won",
+        },
+    )
+    assert invalid_stage.status_code == 409
+
+    foreign_task = client.post(
+        f"/api/v1/customers/{ids['customer']}/follow-up-results",
+        headers=headers,
+        json={
+            "channel": "wechat",
+            "direction": "outbound",
+            "outcome": "connected",
+            "summary": "不应绑定其他客户任务。",
+            "occurred_at": datetime.now(timezone.utc).isoformat(),
+            "task_id": str(uuid4()),
+        },
+    )
+    assert foreign_task.status_code == 404
+
+
+def test_analyst_cannot_record_follow_up_result(crm):
+    client, ids = crm
+    response = client.post(
+        f"/api/v1/customers/{ids['customer']}/follow-up-results",
+        headers=auth(ids["analyst"], ids["org"]),
+        json={
+            "channel": "wechat",
+            "direction": "outbound",
+            "outcome": "connected",
+            "summary": "只读角色不应写入。",
+            "occurred_at": datetime.now(timezone.utc).isoformat(),
+        },
+    )
+    assert response.status_code == 403
