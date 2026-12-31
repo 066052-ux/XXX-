@@ -74,6 +74,38 @@ class InteractionCreate(BaseModel):
     external_event_id: str | None = Field(default=None, max_length=160)
 
 
+class FollowUpResultCreate(BaseModel):
+    channel: Literal["phone", "wechat", "visit", "test_drive", "email", "other"] = "wechat"
+    direction: Literal["inbound", "outbound"]
+    outcome: Literal[
+        "connected", "no_answer", "interested", "test_drive_booked",
+        "objection", "quoted", "negotiating", "won", "lost", "opt_out"
+    ]
+    summary: str = Field(min_length=1, max_length=5000)
+    occurred_at: datetime
+    task_id: UUID | None = None
+    next_stage: CustomerStage | None = None
+    next_task_title: str | None = Field(default=None, min_length=1, max_length=160)
+    next_task_due_at: datetime | None = None
+    next_task_priority: Literal["low", "normal", "high", "urgent"] = "normal"
+
+    @model_validator(mode="after")
+    def validate_next_task_pair(self):
+        if (self.next_task_title is None) != (self.next_task_due_at is None):
+            raise ValueError("next_task_title and next_task_due_at must be provided together")
+        return self
+
+
+class FollowUpResultResponse(BaseModel):
+    customer_id: UUID
+    interaction_id: UUID
+    outcome: str
+    customer_stage: CustomerStage
+    completed_task_id: UUID | None
+    next_task_id: UUID | None
+    recorded_at: datetime
+
+
 class InteractionResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
