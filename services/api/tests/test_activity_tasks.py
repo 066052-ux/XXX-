@@ -583,3 +583,15 @@ def test_customer_stage_transition_rejects_terminal_stage_reopening(crm):
         json={"stage": "contacted"},
     )
     assert reopened.status_code == 409
+
+
+
+def test_customer_update_cannot_bypass_stage_transition_endpoint(crm):
+    client, ids = crm
+    response = client.patch(
+        f"/api/v1/customers/{ids['customer']}",
+        headers=auth(ids["sales"], ids["org"]),
+        json={"stage": "won"},
+    )
+    assert response.status_code == 409
+    assert "dedicated customer stage transition endpoint" in response.json()["detail"]
